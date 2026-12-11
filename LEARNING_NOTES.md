@@ -277,6 +277,27 @@ everything. (Connects to your LLM Shield project, so mention it in the interview
   `synthetic=True` in the DB. The flag flows to evaluation summaries, approval titles, reports and a
   yellow **Synthetic data** badge in the UI. Demo data can never pass as real results.
 
+## 27. What a real browser pass found that unit tests did not (Day 3)
+- **Tool used:** Playwright driving the Microsoft Edge already on the laptop (`channel="msedge"`, so no browser
+  download). It clicks the real UI, downloads the real PDFs and XLSX files, and saves screenshots.
+- **Duplicate pipeline.** "Generate sheets *and* evaluate them" became two evaluation steps, so grading ran
+  twice: two batches and two competing approval cards. **Fix:** consecutive steps for the same agent are merged
+  in code (`merge_consecutive_steps`), and a newer finalise proposal supersedes older ones. A prompt rule
+  alone was not enough.
+- **Stale cards.** A card is a snapshot from the chat, but the database is the truth. Cards now re-read their
+  status after every run, decision and conversation reopen.
+- **Decisions made outside the chat.** The teacher approves with buttons, so the chat history never sees it
+  and the planner kept saying "provisional". **Fix:** each turn the host adds `recent_decisions` from the
+  database to the context.
+- **Clarification that kills a demo.** "Find students below 40%" got the reply "which exam ID?". **Fix:** a
+  configured `DEFAULT_SUBJECT` (the signed-in teacher's subject); the assumption is shown in the header and
+  restated in the plan.
+- **Model labels vs facts.** The class topic was a vague model phrase. It is now the group's most common weak
+  topics from the worksheet rows.
+- **Interview Q:** *Why test in a browser if the API is tested?* Because the browser tests the *product*:
+  what the teacher sees after several turns, approvals clicked outside the chat, downloads, and wording.
+  All of these bugs were invisible to the 49 passing API-level tests.
+
 ---
 
 ## How to add a 6th workflow (interview drill)
@@ -317,3 +338,6 @@ month? Draft messages to their parents.")
 | D19 | Local calendar + outbox (`queued_local`), labelled SIMULATED | Assignment forbids real sends; still a real persisted side effect | Real SMTP/WhatsApp |
 | D20 | Re-evaluation supersedes earlier final marks | One mark per student per exam in every analysis | Unique constraint (breaks seed edge case) |
 | D21 | Upload dedupe by file SHA-256 | Re-upload returns the existing indexed document | Filename match |
+| D22 | Merge consecutive same-agent plan steps in code | Prevents repeating real work (found in browser testing) | Prompt rule only |
+| D23 | `DEFAULT_SUBJECT` for requests with no subject or exam | A teacher has a subject; asking for an exam ID is poor UX | Always ask a clarifying question |
+| D24 | Browser tests with Playwright on the installed Edge | A real browser without downloading one | Manual clicking only; Selenium |

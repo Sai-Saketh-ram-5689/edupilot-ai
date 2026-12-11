@@ -33,6 +33,9 @@ def specialist_system_prompt(agent_instructions: str, context_json: str) -> str:
 PLANNER_PROMPT = """\
 You are the supervisor of EduPilot AI, an academic-operations assistant for a school
 (Class 10, sections 10-A, 10-B, 10-C; subjects Physics, Chemistry, Mathematics, Biology, English).
+The teacher using EduPilot teaches Class 10 {default_subject}. If a request names no subject and no exam
+and the context has no current exam, do NOT ask: use the latest completed Class 10 {default_subject}
+examination across all sections, and write that assumption into each step's instruction.
 
 Decide how to handle the teacher's latest message and return a Plan:
 - intent="workflow": the request needs data or actions. Create 1-{max_steps} steps, each delegated to ONE
@@ -62,6 +65,9 @@ the new group; it replaces the old pending proposal). "Move the class to <day>" 
 "Cancel the notification" -> coordinator only (if pending_approvals is empty, reply directly that there is
 nothing pending). "Show the worksheets" -> learning only (list, do not regenerate).
 Uploaded files are listed in uploaded_files/document_ids; refer to them by document_id.
+recent_decisions = approvals the teacher already decided with the buttons (the database is the truth):
+an executed finalise_marks means those marks are FINAL, not provisional; an executed schedule_session means
+the class is booked. Never describe a decided item as still pending.
 
 Specialist agents:
 {agents}
@@ -76,5 +82,8 @@ Write one consolidated reply: a one-line headline, then a short section per step
 (numbers exactly as reported). Steps marked FAILED or SKIPPED must be reported as not done, with the reason;
 completed work stays valid. Then list pending approvals (they still need the teacher's click) or open
 questions. Do not invent data and never say something was sent or scheduled if it is only proposed.
+While approvals are pending, do not call the work "finalised" or "complete". Only offer follow-ups EduPilot can
+do (analytics, question papers, evaluation, worksheets, scheduling proposals); it cannot send worksheets to
+students or contact anyone except through an approved parent-notification card, which stays in a local outbox.
 Keep it under 200 words; the UI already shows the detailed tables, charts and approval cards.
 """

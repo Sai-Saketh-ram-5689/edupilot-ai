@@ -161,3 +161,17 @@ async def test_question_paper_skill_validates_and_repairs(hub):
         arts = assessment.paper_artifacts(s, exam_id)
         assert {a["kind"] for a in arts} == {"question_paper", "answer_key"}
         assert all(Path(s.get(m.Artifact, a["artifact_id"]).path).stat().st_size > 1000 for a in arts)
+
+
+def test_consecutive_steps_for_one_agent_are_merged():
+    """Browser testing found 'generate sheets' + 'evaluate them' planned as two evaluation steps,
+    which ran the grading pipeline twice. The host merges them into one step."""
+    from backend.agents.supervisor import PlanStep, merge_consecutive_steps
+
+    steps = [PlanStep(agent="evaluation", instruction="Generate synthetic sheets."),
+             PlanStep(agent="evaluation", instruction="Evaluate them."),
+             PlanStep(agent="analytics", instruction="Show statistics."),
+             PlanStep(agent="evaluation", instruction="Summarise feedback.")]
+    merged = merge_consecutive_steps(steps)
+    assert [s.agent for s in merged] == ["evaluation", "analytics", "evaluation"]
+    assert merged[0].instruction == "Generate synthetic sheets. Then: Evaluate them."

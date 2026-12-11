@@ -67,6 +67,10 @@ def refresh_from_db(ctx: AcademicContext, conversation_id: str, attachments: lis
             ctx.pending_approvals = [{"approval_id": a.id, "action_type": a.action_type, "title": a.title}
                                      for a in pending]
             ctx.pending_approval_ids = [a.id for a in pending]
+            decided = approvals_svc.open_for(s, conversation_id, None,
+                                             ("executed", "rejected", "cancelled", "failed"))[:5]
+            ctx.recent_decisions = [{"approval_id": a.id, "action_type": a.action_type, "status": a.status}
+                                    for a in decided]
     except Exception:  # never block planning on this
         pass
     for f in attachments or []:
@@ -77,6 +81,20 @@ def refresh_from_db(ctx: AcademicContext, conversation_id: str, attachments: lis
 
 
 # --------------------------------------------------------------------------- nodes
+def merge_consecutive_steps(steps: list[PlanStep]) -> list[PlanStep]:
+    """One step per agent turn: 'generate sheets' + 'evaluate them' must not run a pipeline twice.
+
+    The planner prompt asks for this, but it is enforced here because a split plan repeats
+    real work (and, for evaluation, produced two competing batches in browser testing)."""
+    merged: list[PlanStep] = []
+    for step in steps:
+        if merged and merged[-1].agent == step.agent:
+            merged[-1] = PlanStep(agent=step.agent, instruction=f"{merged[-1].instruction} Then: {step.instruction}")
+        else:
+            merged.append(step)
+    return merged
+
+
 async def plan_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dict[str, Any]:
     rt = runtime.context
     settings = get_settings()
@@ -88,6 +106,7 @@ async def plan_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dic
     if missing:
         catalog += "\n" + "\n".join(f"- [NOT AVAILABLE] {c}" for c in missing)
     system = PLANNER_PROMPT.format(max_steps=settings.max_plan_steps, agents=catalog,
+                                   default_subject=settings.default_subject,
                                    today=f"{date.today().isoformat()} ({date.today():%A})",
                                    context=ctx.for_prompt())
     history = state.get("messages", [])[-HISTORY_TURNS:]
@@ -106,7 +125,7 @@ async def plan_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dic
     if plan is None:
         plan = Plan(intent="clarify", reply="I couldn't work out a plan for that request. Could you rephrase it?")
     # Guard rails: drop unknown agents, cap the number of steps.
-    plan.steps = [s for s in plan.steps if s.agent in agents][: settings.max_plan_steps]
+    plan.steps = merge_consecutive_steps([s for s in plan.steps if s.agent in agents])[: settings.max_plan_steps]
     if plan.intent == "workflow" and not plan.steps:
         plan = Plan(intent="clarify", reply=plan.reply or
                     "I can help with exam analytics, question papers, evaluation, learning plans and "

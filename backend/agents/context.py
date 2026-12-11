@@ -25,6 +25,8 @@ class AcademicContext(BaseModel):
     pending_approval_ids: list[str] = Field(default_factory=list)
     # refreshed from the database by the host at the start of every turn (never set by tools)
     pending_approvals: list[dict[str, Any]] = Field(default_factory=list)
+    # teacher decisions made with the Approve / Reject buttons (outside the chat), newest first
+    recent_decisions: list[dict[str, Any]] = Field(default_factory=list)
     worksheet_batch_id: str | None = None
     current_paper_id: str | None = None  # latest generated question paper
     current_submission_batch_id: str | None = None  # latest evaluated answer-sheet batch

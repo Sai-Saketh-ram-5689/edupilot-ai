@@ -1,0 +1,12 @@
+[{"new": true},
+ {"send": "Find students who scored below 40%, create personalised worksheets for them, and suggest a remedial class time based on teacher and classroom availability."},
+ {"download": "All (PDF)"},
+ {"send": "Move the class to Friday."},
+ {"approve": "schedule_session", "times": 2},
+ {"approve": "send_notifications"},
+ {"new": true},
+ {"send": "Create a 30-mark Class 10 Physics question paper on Electricity with a balanced difficulty mix, including an answer key."},
+ {"download": "Answer key (PDF)"},
+ {"send": "Generate synthetic answer sheets for Class 10-A for this paper and evaluate them."},
+ {"approve": "finalise_marks"},
+ {"send": "Show the class statistics for this paper."}]

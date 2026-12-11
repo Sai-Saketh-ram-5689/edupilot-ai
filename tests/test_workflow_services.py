@@ -159,6 +159,8 @@ def test_friday_conflict_keeps_existing_proposal():
     with session_scope() as s, pytest.raises(DomainError, match="half-day leave") as err:
         scheduling.modify_session(s, "t-sched", new_day="Friday")
     assert "unchanged and still pending" in str(err.value) and "Free alternatives" in str(err.value)
+    alternatives = str(err.value).split("Free alternatives:")[1]
+    assert f"{monday + timedelta(days=1)} 15:00" not in alternatives  # the current slot is not an alternative
     with session_scope() as s:
         assert len(apr.open_for(s, "t-sched", ("schedule_session",))) == 1
 
@@ -304,3 +306,27 @@ def test_re_evaluation_supersedes_earlier_final_marks(tmp_path):
         assert len(df) == 2 and (df["marks"] == 0).all()
         old = s.scalars(select(m.Result).where(m.Result.exam_id == exam.id, m.Result.status == "superseded")).all()
         assert len(old) == 2 and all(r.batch_id != second for r in old)
+
+
+def test_newer_grading_run_supersedes_pending_finalise(tmp_path):
+    students = ["S0003", "S0004"]
+    with session_scope() as s:
+        exam = _ready_paper(s)
+        batches = []
+        for name in ("a.csv", "b.csv"):
+            qs = sorted(exam.questions, key=lambda q: q.number)
+            f = tmp_path / name
+            f.write_text("student_id," + ",".join(f"Q{q.number}" for q in qs) + "\n" + "\n".join(
+                sid + "," + ",".join("B" if q.qtype == "mcq" else f"answer {name}" for q in qs) for sid in students),
+                encoding="utf-8")
+            doc, _ = documents.register_file(s, f, name)
+            b = evaluation.load_submissions(s, doc.id, exam.id, "t-sup")["batch_id"]
+            evaluation.grade_objective(s, b)
+            for q in qs:
+                if q.qtype != "mcq":
+                    evaluation.record_rubric_scores(s, b, q.number, [
+                        {"student_id": sid, "criteria": [0 for _ in q.rubric], "feedback": "-", "confidence": 0.9}
+                        for sid in students])
+            batches.append(evaluation.propose_finalise(s, b, "t-sup")["approval"]["approval_id"])
+        first, second = (apr.get(s, a) for a in batches)
+        assert first.status == "superseded" and second.status == "pending"

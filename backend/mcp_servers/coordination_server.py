@@ -144,7 +144,7 @@ def propose_remedial_session(
     preferred_day: Annotated[str | None, Field(description="Used when date is omitted, e.g. 'Thursday'.")] = None,
     teacher: Annotated[str | None, Field(description="Teacher ID or name; default = subject teacher of most students.")] = None,
     classroom_id: Annotated[str | None, Field(description="Room ID; default = first free room that fits.")] = None,
-    topics: Annotated[list[str] | None, Field(description="Focus topics for the class.")] = None,
+    topics: Annotated[list[str] | None, Field(description="Focus topics for the class (ignored when the group has worksheets: their most common weak topics are used).")] = None,
     exam_id: Annotated[str | None, Field(description="Exam the class follows up on.")] = None,
     notify_parents: Annotated[bool, Field(description="Also draft individual parent notifications.")] = True,
     conversation_id: str | None = None,

@@ -417,6 +417,10 @@ def propose_finalise(session: Session, batch_id: str, conversation_id: str | Non
                "students": len(summary["students"]), "average_percentage": summary["average_percentage"],
                "synthetic": summary["synthetic"],
                "replaces_final_for": len(_older_final(session, summary["exam_id"], summary["batch_id"], ids)[0])}
+    # A newer grading run for the same exam replaces any older pending finalise proposal.
+    for old in apr.open_for(session, conversation_id, ("finalise_marks",)):
+        if old.payload.get("exam_id") == summary["exam_id"] and old.payload.get("batch_id") != summary["batch_id"]:
+            apr.transition(session, old.id, ("pending",), "superseded")
     appr, dup = apr.propose(session, conversation_id, "finalise_marks",
                             f"Finalise marks for {summary['exam_title']} ({len(summary['students'])} students"
                             + (", SYNTHETIC data" if summary["synthetic"] else "") + ")", payload)

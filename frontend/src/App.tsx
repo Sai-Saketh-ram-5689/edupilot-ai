@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { getConversation, getSystemStatus, listConversations, streamChat, uploadFile } from './api'
 import { ResultCard } from './components/Cards'
+import { ApprovalRefresh } from './components/WorkflowCards'
 import { ExecutionPanel } from './components/ExecutionPanel'
 import { Sidebar } from './components/Sidebar'
 import type { Attachment, Card, ChatMessage, Conversation, ExecEvent, SystemStatus } from './types'
@@ -33,6 +34,8 @@ export default function App() {
   const [uploadError, setUploadError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const [tick, setTick] = useState(0)
+  const bump = useCallback(() => setTick((t) => t + 1), [])
 
   const refreshConversations = useCallback(() => { listConversations().then(setConversations) }, [])
   useEffect(() => { refreshConversations(); getSystemStatus().then(setStatus) }, [refreshConversations])
@@ -65,6 +68,7 @@ export default function App() {
       updateLast((msg) => ({ ...msg, content: `Could not reach the EduPilot backend. ${String(err)}`, pending: false, error: true }))
     } finally {
       setRunning(false)
+      bump()
     }
   }
 
@@ -92,6 +96,7 @@ export default function App() {
     setConversationId(id)
     setMessages(conv.messages)
     setEvents([])
+    bump()  // approval cards re-read their status from the database
   }
 
   const newConversation = () => { if (!running) { setConversationId(null); setMessages([]); setEvents([]) } }
@@ -104,7 +109,10 @@ export default function App() {
         <header className="flex items-center justify-between border-b border-slate-200 bg-white/70 px-6 py-3 backdrop-blur">
           <div>
             <div className="text-sm font-semibold text-slate-800">Academic assistant</div>
-            <div className="text-xs text-slate-500">Ask in plain English - agents pick the right tools and data for you</div>
+            <div className="text-xs text-slate-500">
+              Ask in plain English - agents pick the right tools and data for you
+              {status?.demo_teacher && <> - signed in as the demo <span className="font-medium text-slate-600">{status.demo_teacher}</span></>}
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700">Demo mode - synthetic data</span>
@@ -132,7 +140,9 @@ export default function App() {
                 </div>
               </div>
             )}
-            {messages.map((m, i) => <Message key={i} m={m} />)}
+            <ApprovalRefresh.Provider value={{ tick, bump }}>
+              {messages.map((m, i) => <Message key={i} m={m} />)}
+            </ApprovalRefresh.Provider>
           </div>
         </div>
 

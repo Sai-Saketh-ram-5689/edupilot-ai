@@ -2,7 +2,7 @@ import {
   BookOpen, CalendarClock, CheckCircle2, ClipboardCheck, Download, FileText, GraduationCap,
   Loader2, ShieldCheck, XCircle,
 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { decideApproval, getApproval } from '../api'
 import type { Approval, Card } from '../types'
 
@@ -35,6 +35,9 @@ function DownloadLink({ href, label }: { href: string; label: string }) {
 }
 
 // ----------------------------------------------------------------------------- approvals
+/** Bumped after every chat run and every decision, so all approval cards re-read their status. */
+export const ApprovalRefresh = createContext<{ tick: number; bump: () => void }>({ tick: 0, bump: () => {} })
+
 const STATUS_TONE: Record<string, string> = {
   pending: 'bg-amber-50 text-amber-700', approved: 'bg-sky-50 text-sky-700', executed: 'bg-emerald-50 text-emerald-700',
   rejected: 'bg-slate-100 text-slate-600', cancelled: 'bg-slate-100 text-slate-600', superseded: 'bg-slate-100 text-slate-500',
@@ -46,13 +49,14 @@ function ApprovalItem({ initial }: { initial: Approval }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showDrafts, setShowDrafts] = useState(false)
+  const { tick, bump } = useContext(ApprovalRefresh)
 
   // the card is a snapshot from the chat; the database is the source of truth
-  useEffect(() => { getApproval(initial.approval_id).then((x) => x && setA((cur) => ({ ...x, execution: cur.execution }))) }, [initial.approval_id])
+  useEffect(() => { getApproval(initial.approval_id).then((x) => x && setA((cur) => ({ ...x, execution: cur.execution }))) }, [initial.approval_id, tick])
 
   const decide = async (d: 'approve' | 'reject') => {
     setBusy(true); setError(null)
-    try { setA(await decideApproval(a.approval_id, d)) } catch (e) { setError(String((e as Error).message)) } finally { setBusy(false) }
+    try { setA(await decideApproval(a.approval_id, d)) } catch (e) { setError(String((e as Error).message)) } finally { setBusy(false); bump() }
   }
   const p = a.payload ?? {}
   return (
@@ -94,12 +98,13 @@ function ApprovalItem({ initial }: { initial: Approval }) {
       )}
       {a.action_type === 'finalise_marks' && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-          <span>{p.students} students - class average {p.average_percentage}% - marks are provisional until approved.</span>
+          <span>{p.students} students - class average {p.average_percentage}%{a.status === 'pending' ? ' - marks are provisional until approved.' : '.'}</span>
           {p.synthetic && <SyntheticBadge />}
           {p.replaces_final_for > 0 && <span className="text-amber-700">Replaces existing final marks for {p.replaces_final_for} student(s).</span>}
         </div>
       )}
 
+      {a.status === 'superseded' && <div className="mt-2 text-xs text-slate-500">Replaced by a newer proposal - nothing was done.</div>}
       {a.status === 'pending' && (
         <div className="mt-3 flex gap-2">
           <button disabled={busy} onClick={() => decide('approve')} className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50">

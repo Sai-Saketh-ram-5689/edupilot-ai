@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     # ---- Agent limits ----------------------------------------------------
     max_agent_iterations: int = 6
     max_plan_steps: int = 6
+    # The demo teacher's subject: used when a request names no subject or exam (stated in the answer).
+    default_subject: str = "Physics"
     tool_timeout_seconds: int = 30
 
     # ---- Storage ----------------------------------------------------------

@@ -8,6 +8,20 @@ export function ExecutionPanel({ events, running, onCollapse }: { events: ExecEv
   const activeAgent = [...events].reverse().find((e) => e.type === 'agent_started')
   const toolEvents = events.filter((e) => e.type === 'tool_finished')
   const usage = finished?.usage
+  // Pair each tool_finished with its tool_started: the 'calling' row disappears once the call is done,
+  // and the sanitised arguments move onto the finished row.
+  const pending: Record<string, ExecEvent[]> = {}
+  const done = new Set<number>()
+  const argsFor: Record<number, unknown> = {}
+  for (const e of events) {
+    const key = `${e.server}.${e.tool}`
+    if (e.type === 'tool_started') (pending[key] ??= []).push(e)
+    if (e.type === 'tool_finished') {
+      const start = pending[key]?.shift()
+      if (start) { done.add(start.seq); argsFor[e.seq] = start.arguments }
+    }
+  }
+  const visible = events.filter((e) => !(e.type === 'tool_started' && done.has(e.seq)))
 
   return (
     <aside className="flex h-full w-[380px] shrink-0 flex-col border-l border-slate-200 bg-white">
@@ -29,7 +43,7 @@ export function ExecutionPanel({ events, running, onCollapse }: { events: ExecEv
 
       <div className="flex-1 space-y-1.5 overflow-y-auto px-3 py-3 scroll-thin">
         {events.length === 0 && <div className="px-2 py-8 text-center text-sm text-slate-400">Send a message to see agents plan, select MCP tools and execute them.</div>}
-        {events.map((e) => <EventRow key={`${e.run_id}-${e.seq}`} e={e} />)}
+        {visible.map((e) => <EventRow key={`${e.run_id}-${e.seq}`} e={e} args={argsFor[e.seq]} />)}
         {running && <div className="flex items-center gap-2 px-2 py-2 text-xs text-slate-500"><span className="h-2 w-2 animate-pulse rounded-full bg-brand-500" />Working...</div>}
       </div>
 
@@ -52,7 +66,7 @@ function Metric({ label, value }: { label: string; value: string }) {
   )
 }
 
-function EventRow({ e }: { e: ExecEvent }) {
+function EventRow({ e, args }: { e: ExecEvent; args?: unknown }) {
   const [open, setOpen] = useState(false)
   switch (e.type) {
     case 'agent_started':
@@ -104,9 +118,17 @@ function EventRow({ e }: { e: ExecEvent }) {
       const ok = e.status === 'ok'
       return (
         <Row icon={ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />} tone={ok ? 'emerald' : 'rose'}
-          title={<span><span className="font-mono">{e.tool}</span> {ok ? 'succeeded' : 'failed'}</span>} right={`${e.duration_ms} ms`}>
-          <div className="flex items-center gap-1 text-slate-500"><Server size={11} /> MCP server: {e.server}</div>
+          title={<span><span className="font-mono">{e.server}.{e.tool}</span> {ok ? 'succeeded' : 'failed'}</span>} right={`${e.duration_ms} ms`}>
+          <div className="flex items-center gap-1 text-slate-500"><Server size={11} /> MCP server: {e.server} - real tools/call over stdio</div>
           <div className="text-slate-600">{e.summary}</div>
+          {args !== undefined && (
+            <>
+              <button onClick={() => setOpen(!open)} className="flex items-center gap-1 text-slate-500 hover:text-slate-700">
+                {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />} arguments (sanitised)
+              </button>
+              {open && <pre className="mt-1 overflow-x-auto rounded bg-slate-50 p-2 text-[11px] text-slate-700">{JSON.stringify(args, null, 2)}</pre>}
+            </>
+          )}
         </Row>
       )
     }
@@ -131,8 +153,8 @@ function EventRow({ e }: { e: ExecEvent }) {
     }
     case 'step_finished':
       return e.ok ? null : (
-        <Row icon={<XCircle size={14} />} tone="rose" title={`Step ${Number(e.index) + 1} (${e.agent}) did not complete`}>
-          <div className="text-slate-500">Results from earlier steps are kept.</div>
+        <Row icon={<XCircle size={14} />} tone="rose" title={`Step ${Number(e.index) + 1} (${e.agent}): request not carried out`}>
+          <div className="text-slate-500">Nothing was changed by this step (see the tool result above). Results from earlier steps are kept.</div>
         </Row>
       )
     case 'step_skipped':

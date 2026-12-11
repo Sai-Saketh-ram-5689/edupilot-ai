@@ -41,8 +41,9 @@ export function Sidebar({ conversations, activeId, onSelect, onNew, status }: {
       </div>
       <nav className="border-t border-white/10 px-2 py-2">
         {NAV.map(({ icon: Icon, label }) => (
-          <div key={label} className="flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm text-slate-400" title="Coming in a later phase">
+          <div key={label} className="flex cursor-default items-center gap-2.5 rounded-md px-3 py-1.5 text-sm text-slate-500" title="Not built yet - everything works through the chat">
             <Icon size={15} /> {label}
+            <span className="ml-auto rounded bg-white/5 px-1.5 text-[10px] uppercase tracking-wide text-slate-500">soon</span>
           </div>
         ))}
       </nav>

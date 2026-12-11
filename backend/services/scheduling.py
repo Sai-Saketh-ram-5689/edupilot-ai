@@ -291,6 +291,9 @@ def propose_session(session: Session, conversation_id: str | None, student_ids: 
         issues.append({"type": "classroom", "detail": "no free room large enough"})
     if issues:
         alts = _alternatives(session, student_ids, subj, on, duration, t.id)
+        if replaces:  # the slot already proposed is not an "alternative"
+            alts = [a for a in alts if (str(a["date"]), str(a["start"])[:5])
+                    != (str(replaces.payload["date"]), str(replaces.payload["start"])[:5])]
         alt_text = "; ".join(f"{a['day']} {a['date']} {a['start']}-{a['end']} in {a['classroom_id']}" for a in alts)
         keep = f" The current proposal ({replaces.payload['when']}) is unchanged and still pending." if replaces else ""
         raise DomainError(
@@ -298,6 +301,10 @@ def propose_session(session: Session, conversation_id: str | None, student_ids: 
             + "; ".join(i["detail"] for i in issues) + "." + keep
             + (f" Free alternatives: {alt_text}." if alts else " No free alternative slot found that week."))
 
+    # Facts over model text: if these students have worksheets, the class covers their most common weak topics.
+    weak = Counter(tp for sid in student_ids for tp in _student_topics(session, sid, conversation_id)).most_common(3)
+    if weak:
+        topics = [tp for tp, _ in weak]
     payload = _session_payload(session, student_ids, subj, on, start, duration, t, room, topics or [], exam_id, selection)
     payload["worksheets"] = bool(session.scalars(select(m.Worksheet.id).where(
         m.Worksheet.conversation_id == conversation_id, m.Worksheet.student_id.in_(student_ids))).first())

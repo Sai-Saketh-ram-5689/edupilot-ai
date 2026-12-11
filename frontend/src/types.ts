@@ -84,4 +84,5 @@ export type SystemStatus = {
   mcp: { servers: { name: string; title?: string; status: string; tools: { name: string; description: string }[] }[] }
   agents: { name: string; title: string; servers: string[] }[]
   integrations: Record<string, string>
+  demo_teacher?: string
 }

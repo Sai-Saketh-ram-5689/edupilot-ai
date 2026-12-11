@@ -64,7 +64,12 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` cut/deferred
 - [x] Cards: table, stats, charts, exam paper, worksheets, evaluation, passages, slots, downloads,
       approval cards with Approve / Reject (status re-read from DB; execution server.tool + duration shown)
 - [x] File upload (paperclip, chips, SYNTHETIC tag); suggestions for all workflows; demo-mode banner
-- [ ] Visual pass in a real browser + screenshots for README (Day 3)
+- [x] Browser pass (Day 3): Playwright driving installed Microsoft Edge through all five workflows on one exam,
+      the founder's exact request, a Friday conflict, double-click and simultaneous-approve checks (one booking)
+- [x] Fixes from the browser pass: duplicate same-agent plan steps merged; older finalise proposals
+      superseded; approval cards re-read status after runs/decisions/reopen; inspector pairs calling/finished
+      rows; planner sees teacher decisions; default subject instead of "which exam ID?"; current slot not
+      offered as an alternative; class topics from worksheet weak topics; summary may not offer impossible actions
 - [-] Separate sidebar pages (exams, analytics, plans, documents) — chat-first is enough for the demo
 
 ## Phase 5 — Quality + delivery
@@ -73,5 +78,6 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` cut/deferred
 - [ ] Eval run (with approval for paid usage) → `evals/results/`
 - [ ] Error handling pass (tool failure, timeouts, rejection, duplicates, invalid files)
 - [ ] Dockerfiles + docker-compose.yml
-- [ ] README (Windows install), docs/API.md, Mermaid diagrams, DEMO_SCRIPT.md, INTERVIEW_PREP.md, limitations
+- [x] README.md (Windows launch, REAL/LOCAL/SIMULATED table) and DEMO_SCRIPT.md (timed, ~7 min)
+- [ ] docs/API.md, INTERVIEW_PREP.md
 - [ ] Demo rehearsal (timed 5–8 min)

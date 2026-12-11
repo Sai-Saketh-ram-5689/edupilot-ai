@@ -123,6 +123,7 @@ def system_status(request: Request) -> dict[str, Any]:
         "mcp": status,
         "agents": [{"name": a.name, "title": a.title, "servers": list(a.servers)}
                    for a in available_agents(connected).values()],
+        "demo_teacher": f"Class 10 {get_settings().default_subject} teacher",
         "integrations": {
             "mcp_transport": "REAL (stdio subprocesses)",
             "school_database": "LOCAL (synthetic SQLite)",
