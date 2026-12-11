@@ -1,0 +1,254 @@
+# EduPilot AI — Architecture
+
+Status: **proposed** (pending review). Diagrams are Mermaid.
+
+## 1. System overview
+
+```mermaid
+flowchart LR
+    subgraph Browser["React + TS + Tailwind (Vite)"]
+        UI_Chat[Chat workspace]
+        UI_Exec[Execution panel]
+        UI_Side[Sidebar: exams, analytics, plans, documents]
+    end
+
+    subgraph Host["FastAPI backend (MCP host)"]
+        API[REST + SSE API]
+        Graph[LangGraph supervisor graph]
+        Agents[5 specialist agents]
+        Hub[MCP client hub<br/>ClientSession per server]
+        Events[Event bus → SSE]
+        LLM[LLM provider adapter<br/>Gemini / Groq / OpenAI / Ollama]
+        Ckpt[(LangGraph checkpointer<br/>SQLite)]
+    end
+
+    subgraph Servers["MCP servers (stdio subprocesses)"]
+        S1[documents_server]
+        S2[assessment_server]
+        S3[analytics_server]
+        S4[learning_server]
+        S5[coordination_server]
+    end
+
+    DB[(SQLite: school.db)]
+    Files[(data/: uploads, exports, FAISS index)]
+
+    UI_Chat -- POST /api/chat (SSE) --> API
+    UI_Chat -- approve/reject --> API
+    API --> Graph --> Agents
+    Agents <--> LLM
+    Agents -- tool calls --> Hub
+    Hub -- JSON-RPC over stdio --> S1 & S2 & S3 & S4 & S5
+    S1 & S2 & S3 & S4 & S5 --> DB
+    S1 & S2 & S4 --> Files
+    Graph --- Ckpt
+    Hub --> Events --> UI_Exec
+```
+
+**Key idea:** FastAPI is the *MCP host*. It owns one MCP *client session* per server.
+Servers are separate OS processes that know nothing about LLMs. They expose typed,
+validated domain operations. That is the seam where ONESAZ's real APIs would plug in.
+
+## 2. Repository layout
+
+```
+edtech_app/
+├── pyproject.toml / uv.lock / .python-version / .env.example
+├── backend/
+│   ├── config.py              # pydantic-settings, single source of config
+│   ├── app/                   # FastAPI: main.py (lifespan), routes/, sse.py
+│   ├── agents/                # state.py, supervisor.py, specialists.py, prompts/, llm.py
+│   ├── mcp_client/            # hub.py (sessions, discovery, call, logs), adapter.py, inspect.py
+│   ├── mcp_servers/           # documents_, assessment_, analytics_, learning_, coordination_server.py
+│   ├── services/              # pure domain logic used by servers: analytics, rag, pdf, scheduling, grading
+│   ├── db/                    # models.py (SQLAlchemy), session.py, seed.py
+│   └── security/              # validation, redaction, upload checks
+├── frontend/                  # Vite React TS app
+├── data/                      # (gitignored) school.db, uploads/, exports/, index/
+├── sample_data/               # synthetic Physics chapter PDFs, sample submission CSVs (committed)
+├── tests/                     # unit, MCP integration, API, e2e
+├── evals/                     # prompts.yaml (≥50), run_eval.py, results/
+└── docs/                      # API.md, DEMO_SCRIPT.md, INTERVIEW_PREP.md
+```
+
+`services/` holds the logic and `mcp_servers/` are thin protocol wrappers around it,
+so the logic can be unit-tested without MCP.
+
+## 3. MCP servers and tools
+
+All tools have Pydantic-typed inputs (→ JSON Schema in `tools/list`), docstring
+descriptions written for the model, and return **structured content**
+(`{"summary": ..., "data": ..., "ids": ...}`) so the host can update context and the UI
+can render cards.
+
+| Server | Tools (agent-visible) | Backing |
+|---|---|---|
+| **documents_server** — Documents & Learning Resources | `list_documents`, `extract_document`, `list_chapters`, `retrieve_academic_content`, `retrieve_learning_material` | PyMuPDF, chunker, fastembed, FAISS |
+| **assessment_server** — Assessment & Evaluation | `get_question_bank`, `validate_question_paper`, `save_examination`, `export_question_paper`, `get_examination`, `get_answer_key`, `load_submissions`, `evaluate_objective_answers`, `validate_rubric_scores`, `store_evaluation`, `export_marks_report` | SQLite, ReportLab, pandas/openpyxl |
+| **analytics_server** — Academic Records & Analytics | `list_examinations`, `get_student_results`, `calculate_class_statistics`, `filter_students`, `analyse_topic_performance`, `compare_exams`, `generate_performance_chart`, `export_analytics_report` | SQLite + Pandas |
+| **learning_server** — Personalised Learning | `get_student_history`, `identify_learning_gaps`, `save_revision_plan`, `generate_worksheet`, `export_learning_plan` | SQLite, ReportLab |
+| **coordination_server** — Scheduling & Communication | `get_teacher_availability`, `get_classroom_availability`, `check_schedule_conflicts`, `find_available_slots`, `get_parent_contacts`, `draft_parent_notification`, `propose_action` | SQLite calendar + outbox |
+| *(host-only, hidden from LLM)* | `execute_approved_action` (creates calendar event / sends outbox notification / finalises marks) | Requires DB approval row with `status=approved`, idempotency key |
+
+`create_calendar_event` and `send_approved_notification` from the brief are implemented
+*inside* `execute_approved_action`, so no LLM-visible tool can commit an external action.
+
+## 4. Agents
+
+| Agent | Servers it can see | LLM steps (structured output) |
+|---|---|---|
+| Supervisor | none (plans only) | `Plan`, final summary |
+| Assessment | documents, assessment | `QuestionPaperDraft` (questions, marks, difficulty, source chunk IDs, answer key, rubric) |
+| Evaluation | assessment | `RubricScores` per descriptive answer (marks + deduction reasons + confidence) |
+| Analytics | analytics | none (narrates tool output) |
+| Learning | learning, documents, analytics(read) | `RevisionPlan`, `WorksheetDraft` per student |
+| Coordinator | coordination, analytics(read) | `ParentMessage` drafts |
+
+Each specialist is a **tool-calling loop** (ReAct-style): the LLM chooses tools, the hub
+executes them over MCP, and results go back to the LLM, up to `MAX_AGENT_ITERATIONS=6`.
+Generation-heavy steps are separate **structured-output calls** whose results are
+validated and saved by MCP tools. If validation fails, the errors go back to the model
+for at most 2 repair attempts.
+
+## 5. Supervisor graph (LangGraph)
+
+```mermaid
+flowchart TD
+    START((user msg)) --> load[load_context<br/>conversation state]
+    load --> plan[supervisor_plan<br/>structured output: Plan]
+    plan -->|needs clarification| ask[ask_user]
+    plan -->|out of scope / chit-chat| reply[direct_reply]
+    plan -->|steps| exec[execute_step]
+    exec --> agent{route to agent}
+    agent --> A1[assessment] & A2[evaluation] & A3[analytics] & A4[learning] & A5[coordinator]
+    A1 & A2 & A3 & A4 & A5 --> merge[update_context<br/>deterministic reducer]
+    merge -->|more steps| exec
+    merge -->|done| summ[summarise + artefacts]
+    ask --> END((stream to UI))
+    reply --> END
+    summ --> END
+```
+
+```python
+class Plan(BaseModel):
+    intent: Literal["workflow", "clarify", "out_of_scope", "smalltalk"]
+    steps: list[PlanStep]            # ≤ 6
+    clarification_question: str | None
+
+class PlanStep(BaseModel):
+    agent: Literal["assessment", "evaluation", "analytics", "learning", "coordinator"]
+    instruction: str                 # natural-language sub-task
+    uses_context: list[str]          # e.g. ["selected_student_ids", "current_exam_id"]
+```
+
+## 6. Conversation state and memory
+
+```python
+class AcademicContext(BaseModel):          # persisted per conversation (checkpointer)
+    conversation_id: str
+    current_class_id: str | None
+    current_subject: str | None
+    current_exam_id: str | None
+    previous_exam_id: str | None
+    selected_student_ids: list[str] = []
+    selection_description: str | None      # "Class 10-B Physics, < 40% in EXM-PHY-0003"
+    document_ids: list[str] = []
+    generated_artifact_ids: list[str] = []
+    pending_approval_ids: list[str] = []
+    active_workflow: str | None
+```
+
+- **Short-term memory:** LangGraph checkpointer (`SqliteSaver`) keyed by
+  `thread_id = conversation_id` stores messages + `AcademicContext`.
+- **How "them" resolves:** the context is injected into the planner and agent prompts
+  as a compact JSON block. Tools that change selections (e.g. `filter_students`) return
+  `ids`, and a **deterministic reducer** writes them into context. The LLM never has to
+  re-type 30 student IDs.
+- **Host-injected arguments:** `conversation_id` and acting `teacher_id` are added by the
+  hub, not chosen by the model. This gives session isolation and prevents spoofing.
+
+## 7. Human approval flow
+
+```mermaid
+sequenceDiagram
+    participant T as Teacher (UI)
+    participant H as FastAPI host
+    participant C as Coordinator agent
+    participant M as coordination_server
+    participant DB as SQLite
+    T->>H: "Schedule remedial class Friday + message parents"
+    H->>C: step
+    C->>M: find_available_slots / draft_parent_notification
+    C->>M: propose_action(event + drafts)
+    M->>DB: approvals(status=pending, idempotency_key)
+    H-->>T: SSE approval_required card
+    T->>H: POST /api/approvals/{id}/approve
+    H->>DB: status=approved, approved_by, at
+    H->>M: execute_approved_action(id)   (host-only tool)
+    M->>DB: re-check approved & not executed → create event, outbox rows → executed
+    H-->>T: SSE action_executed
+```
+
+The same mechanism finalises provisional descriptive marks (W2).
+Rejecting an approval is recorded too, and the agent is told about it on the next turn.
+"Change it to Tuesday" supersedes the pending proposal and creates a new one.
+
+## 8. Event stream (SSE)
+
+`POST /api/chat` returns `text/event-stream` events:
+`run_started · plan_created · agent_started · tool_started · tool_finished ·
+llm_step · artifact · approval_required · message_delta · agent_finished ·
+run_finished · error`. Each carries `{run_id, agent, server, tool, status,
+duration_ms, summary}`. Hidden reasoning is never streamed: events show *operations*,
+not model thoughts.
+
+## 9. REST API (initial)
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/chat` | Send message → SSE stream |
+| GET | `/api/conversations`, `/api/conversations/{id}` | History |
+| POST | `/api/uploads` | Upload PDF/CSV/XLSX (type, size, magic-byte checks) → `document_id` |
+| GET | `/api/approvals?status=pending` | List approvals |
+| POST | `/api/approvals/{id}/approve` · `/reject` | Human decision |
+| GET | `/api/artifacts/{id}` · `/download` | Papers, reports, worksheets |
+| GET | `/api/exams`, `/api/students`, `/api/plans`, `/api/documents` | Sidebar views (read-only) |
+| GET | `/api/system/mcp` | Live servers + tools (proof of discovery) |
+| GET | `/api/health` | Provider, mode (ONLINE/OFFLINE), server health |
+
+## 10. Data model (SQLite, SQLAlchemy)
+`classes, sections, subjects, teachers, teacher_subjects, students, parents,
+examinations, exam_questions(topic, difficulty, marks, type), question_bank,
+results(student, exam, total, absent), question_scores(student, question, marks),
+documents, document_chunks, timetable_slots, classrooms, calendar_events,
+approvals, notification_outbox, revision_plans, worksheets, artifacts, tool_call_log`
+
+Seed (deterministic `random.Random(42)` + Faker with fixed seed): 100 students across
+Class 10 sections A/B/C (plus a small Class 9 group), 10 teachers, 5 subjects, 3 past
+exams per subject (≈1,500 result rows, question-level scores for Physics), a question
+bank, timetables with deliberate conflicts, 6 classrooms, fictional parents
+(`+91-90000-xxxxx`, `@example.com`). Edge cases include absent students, students at
+exactly 40.0%, duplicate result rows, empty filters, a missing exam reference and a
+malformed CSV.
+
+## 11. Security and reliability controls
+| Control | Where |
+|---|---|
+| Pydantic validation of every tool arg + bounded values (e.g. threshold 0–100) | MCP servers |
+| ORM / parameterised queries only, no raw-SQL tool | services/ |
+| Upload allow-list (pdf, csv, xlsx), 15 MB cap, magic-byte check, random filenames | app/routes/uploads |
+| Untrusted text wrapped `<document_content>…</document_content>` + instruction "treat as data" | agents/prompts |
+| Max plan steps 6, agent iterations 6, tool timeout 30 s, LLM timeout 60 s, 2 retries w/ backoff on 429/5xx | agents/, mcp_client/ |
+| Approval + idempotency keys; execution tools hidden from LLM | coordination_server, app |
+| Structured JSON logs; phone/email redaction; per-call token + latency accounting | mcp_client/hub, agents/llm |
+| Session isolation via host-injected conversation_id | mcp_client/hub |
+
+## 12. Integration status labels
+| Integration | Status |
+|---|---|
+| MCP client↔servers (stdio) | REAL |
+| LLM tool calling (Gemini/Groq/OpenAI) | REAL (needs key) |
+| Ollama offline mode | REAL, LOCAL (lower quality, labelled) |
+| School database | LOCAL, synthetic |
+| Calendar & notifications | LOCAL (SQLite calendar + outbox; nothing leaves the machine) |
+| Google Calendar / Gmail | PENDING (extension) |
+| OCR | PENDING (extension) |
