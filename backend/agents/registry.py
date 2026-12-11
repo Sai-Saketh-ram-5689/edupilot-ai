@@ -46,6 +46,18 @@ AGENTS: dict[str, AgentSpec] = {
 }
 
 
+# Every workflow the product will have. Agents whose MCP servers are not connected are
+# shown to the planner as [NOT AVAILABLE] so it can say so honestly instead of improvising.
+PLANNED_CAPABILITIES: dict[str, str] = {
+    "assessment": "question paper generation from uploaded textbook content, answer keys, PDF export",
+    "evaluation": "evaluating student answer sheets against an answer key and rubric",
+    "analytics": "student performance analytics",
+    "learning": "personalised revision plans and practice worksheets for students",
+    "coordinator": "scheduling remedial classes, checking teacher/room availability, drafting and sending "
+                   "parent notifications, cancelling or changing proposed actions",
+}
+
+
 def available_agents(connected_servers: set[str]) -> dict[str, AgentSpec]:
     """Only agents whose MCP servers are connected can be planned with."""
     return {n: a for n, a in AGENTS.items() if set(a.servers) <= connected_servers}

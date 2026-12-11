@@ -90,6 +90,26 @@ def resolve_context_references(arguments: dict[str, Any], selected_ids: list[str
     return {k: _sub(v) for k, v in arguments.items()}, used
 
 
+MAX_LITERAL_IDS = 3
+ID_LIST_KEYS = {"student_ids"}
+
+
+def check_id_lists(arguments: dict[str, Any]) -> str | None:
+    """Guard: the model may name at most 3 students literally; groups must come from context.
+
+    Prevents a model from re-typing (or inventing) long ID lists instead of using '@selected'
+    or filter criteria. Returns an error message for the model, or None if the call is fine.
+    """
+    for key in ID_LIST_KEYS & set(arguments):
+        value = arguments[key]
+        if isinstance(value, list):
+            literal = [v for v in value if v != SELECTED_GROUP_TOKEN]
+            if len(literal) > MAX_LITERAL_IDS:
+                return (f"Do not type long lists of {key} ({len(literal)} given). Pass ['{SELECTED_GROUP_TOKEN}'] "
+                        "to use the currently selected group, or use filter arguments (exam, percentage, sections).")
+    return None
+
+
 def _truncate(value: Any) -> Any:
     if isinstance(value, list):
         items = [_truncate(v) for v in value[:MAX_LIST_ITEMS_FOR_LLM]]

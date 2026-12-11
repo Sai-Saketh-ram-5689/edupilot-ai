@@ -133,3 +133,23 @@ async def test_tool_errors_are_fed_back_to_the_model():
     assert statuses == ["error", "ok"]
     retry_prompt = llm.seen[2]
     assert "Unknown exam_id" in str(retry_prompt[-1].content)
+
+
+async def test_long_literal_id_lists_are_blocked_until_model_uses_selected():
+    many = [f"S{i:04d}" for i in range(1, 21)]
+    llm = ScriptedChatModel(script=[
+        plan([{"agent": "analytics", "instruction": "below 40%"}]),
+        tool_call("filter_students", {"subject": "Physics", "below_pct": 40}),
+        answer("ok"),
+        plan([{"agent": "analytics", "instruction": "narrow to 10-B"}]),
+        tool_call("filter_students", {"exam_id": "EXM-PHY10-MID", "student_ids": many, "class_ids": ["10-B"]}),
+        tool_call("filter_students", {"exam_id": "EXM-PHY10-MID", "student_ids": ["@selected"], "class_ids": ["10-B"]}),
+        answer("narrowed"),
+    ])
+    async with MCPHub() as hub:
+        graph = build_graph(checkpointer=InMemorySaver())
+        await run_turn(graph, hub, llm, "below 40", "t4")
+        _, events, _ = await run_turn(graph, hub, llm, "only B", "t4")
+    assert [e["type"] for e in events].count("guard_blocked") == 1
+    assert "@selected" in str(llm.seen[5][-1].content)  # the guard's message was shown to the model
+    assert [e["status"] for e in events if e["type"] == "tool_finished"] == ["ok"]

@@ -22,3 +22,6 @@ body { @apply bg-canvas text-slate-800 antialiased; }
 
 .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
 .scroll-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+
+.prose-chat table { border-collapse: collapse; margin: 0.5rem 0; font-size: 0.8rem; }
+.prose-chat th, .prose-chat td { border: 1px solid #e2e8f0; padding: 0.2rem 0.5rem; text-align: left; }

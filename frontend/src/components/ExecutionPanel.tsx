@@ -76,7 +76,16 @@ function EventRow({ e }: { e: ExecEvent }) {
           <div className="text-slate-500">
             {e.input_tokens} in / {e.output_tokens} out tokens
             {e.tool_calls_requested && e.tool_calls_requested.length > 0 && <> - selected tool: <span className="font-mono">{e.tool_calls_requested.join(', ')}</span></>}
+            {typeof e.model === "string" && <> - {e.model}</>}
           </div>
+          {Array.isArray(e.model_arguments) && (e.model_arguments as unknown[]).length > 0 && (
+            <>
+              <button onClick={() => setOpen(!open)} className="flex items-center gap-1 text-slate-500 hover:text-slate-700">
+                {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />} arguments chosen by the model
+              </button>
+              {open && <pre className="mt-1 overflow-x-auto rounded bg-slate-50 p-2 text-[11px] text-slate-700">{JSON.stringify(e.model_arguments, null, 2)}</pre>}
+            </>
+          )}
         </Row>
       )
     case 'tool_started':
@@ -102,6 +111,18 @@ function EventRow({ e }: { e: ExecEvent }) {
       return (
         <Row icon={<Database size={14} />} tone="slate" title="Conversation context updated">
           <div className="text-slate-500">{e.changed?.join(', ')}</div>
+        </Row>
+      )
+    case 'llm_fallback':
+      return (
+        <Row icon={<Brain size={14} />} tone="amber" title="Model fallback">
+          <div className="text-slate-600">{String(e.from_model)} unavailable - switched to {String(e.to_model)}</div>
+        </Row>
+      )
+    case 'guard_blocked':
+      return (
+        <Row icon={<XCircle size={14} />} tone="rose" title={`Guard blocked ${e.tool}`}>
+          <div className="text-slate-600">{String(e.reason)}</div>
         </Row>
       )
     case 'error':

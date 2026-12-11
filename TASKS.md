@@ -8,7 +8,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` cut/deferred
 - [x] Research LLM pricing / tool support; recommend provider
 - [x] Planning files: CLAUDE.md, PROJECT_PLAN.md, ARCHITECTURE.md, TASKS.md, LEARNING_NOTES.md
 - [x] User review of plan (approved 11 Dec)
-- [ ] User: Gemini API key in `.env` (free tier); optional Groq key  ← needed for live-model testing
+- [x] User: Gemini API key in `.env` (free tier) - verified 11 Dec, key never committed
 - [x] Node.js LTS installed via winget (v26.15.0, npm 11.21.3). Docker deferred.
 
 ## Phase 1 — Foundation ✅ (commit ed3bedb)
@@ -24,7 +24,12 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` cut/deferred
 
 ## Phase 2 — LLM + first vertical slice ✅
 - [x] LLM provider factory (gemini / groq / openai / ollama), token + latency accounting, cost estimate
-- [~] Spike: multi-turn tool calling on Gemini — script ready (`backend.agents.check_llm`), waiting for key
+- [x] Gemini verified: 29 models visible; multi-turn tool calling OK on flash-lite models
+- [x] Fallback chain + circuit breaker (full Flash models 503/504 on free tier today)
+- [x] Live Gemini validation: below-40% slice, Section B follow-up, A vs B, decline >=15, hardest chapter,
+      threshold 55%, why-selected, unavailable workflows, cancel-with-nothing-pending, out-of-scope
+- [x] Fixes from live testing: honest `unavailable` intent, no fabricated actions, ID-list guard,
+      selection lineage on narrowing, one-step-per-agent planning
 - [x] Custom MCP → LLM tool adapter (schema simplification, hidden host args, LLM view vs UI view)
 - [x] `@selected` context reference resolved by host (model never re-types IDs)
 - [x] LangGraph supervisor (plan → execute → respond) with AsyncSqliteSaver memory per conversation

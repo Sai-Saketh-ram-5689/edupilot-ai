@@ -174,6 +174,35 @@ everything. (Connects to your LLM Shield project, so mention it in the interview
   requested, the tool now always returns a per-section breakdown. Deterministic guards beat
   prompt instructions.
 
+## 17. Provider resilience: fallback chain + circuit breaker (`backend/agents/llm.py`)
+- **What happened (measured 11 Dec, free tier):** `gemini-3.8-flash` returned 503 "high demand";
+  3.7/3.6/3.5-flash timed out (504 after 30–90 s); `3.5-flash-lite` worked but 503'd intermittently;
+  `3.1-flash-lite` answered every call in ~1–3 s.
+- **Design:** `ResilientChatModel` holds an ordered model list. A *transient* error (503/504/429/timeout)
+  moves on to the next model immediately, with no SDK retries, because those backoffs cost 3–13 s. The
+  failing model goes into a **60 s cooldown** (circuit breaker), so later calls skip it. Non-transient
+  errors (bad request, auth) are raised immediately: retrying them can't help.
+- An `llm_fallback` event appears in the inspector, so the founder sees resilience happening.
+- **Why not LangChain `with_fallbacks`?** It has no cooldown and gives no hook to emit events.
+- **Interview Qs:** *Retry vs fallback vs circuit breaker? Which errors are retryable? What does a
+  fallback do to output consistency?* (Different models can phrase things differently, which is
+  one reason numbers come from tools.)
+
+## 18. Honesty guard rails (the "fake success" bug)
+- **Bug found in live testing:** asked to "cancel the proposed notification" when none existed, the
+  planner replied "I have cancelled…". A pure hallucinated action.
+- **Fixes:** (1) the planner sees *every* planned capability, and unbuilt ones are marked
+  `[NOT AVAILABLE]` with a dedicated `unavailable` intent. (2) The rule "a direct reply only explains,
+  it never claims an action". (3) Structurally, only tools can change state, and only an approval
+  click can commit external actions. So even a lying sentence can't *do* anything.
+- Verified live: worksheets/scheduling → "not available yet"; cancel with nothing pending → "nothing
+  to cancel"; weather → out of scope.
+- **ID-list guard:** a model once passed a 23-ID list that didn't match the current selection.
+  `check_id_lists` rejects any literal list of more than 3 IDs and tells the model to use `@selected`.
+  The inspector shows *model-chosen arguments* next to *host-executed arguments*.
+- **Interview Q:** *How do you stop an agent claiming it did something it didn't?* → actions only
+  happen through tools, the UI shows the real tool log, and the approval boundary sits in code.
+
 ---
 
 ## How to add a 6th workflow (interview drill)
@@ -205,3 +234,6 @@ month? Draft messages to their parents.")
 | D10 | Tools return `context_updates`; host whitelists keys | Deterministic, auditable memory | Model summarises state in prose |
 | D11 | Runtime deps as LangGraph `context`, not state | Unserialisable objects must not be checkpointed | Globals / config["configurable"] |
 | D12 | Strict "below X%" + report students exactly at X% separately | Teachers ask about boundary cases | Silent `<=` |
+| D13 | Primary `gemini-3.1-flash-lite`, fallback `3.5-flash-lite`, own fallback loop with 60 s cooldown | Measured free-tier availability; fail fast | `gemini-3.8-flash` (503s), LangChain `with_fallbacks` |
+| D14 | `unavailable` plan intent + [NOT AVAILABLE] catalogue | Prevents fabricated actions | Hiding unbuilt agents (planner improvised) |
+| D15 | Literal student-ID lists > 3 rejected | Forces `@selected`, blocks invented IDs | Trusting model-typed IDs |

@@ -12,16 +12,16 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from backend.agents.context import AcademicContext, apply_updates
-from backend.agents.llm import UsageTracker
+from backend.agents.llm import UsageTracker, responding_model
 from backend.agents.prompts import specialist_system_prompt
 from backend.agents.registry import AgentSpec
-from backend.agents.tool_adapter import llm_view, resolve_context_references, to_llm_tool
+from backend.agents.tool_adapter import check_id_lists, llm_view, resolve_context_references, to_llm_tool
 from backend.config import get_settings
 from backend.mcp_client.hub import CallContext, EventSink, MCPHub
+from backend.security.redaction import sanitise_arguments
 
 
 @dataclass
@@ -29,7 +29,7 @@ class RunRuntime:
     """Per-request dependencies (never checkpointed)."""
 
     hub: MCPHub
-    llm: BaseChatModel
+    llm: Any  # ResilientChatModel (or any chat model exposing bind_tools/with_structured_output/ainvoke)
     usage: UsageTracker
     emit: EventSink
     conversation_id: str
@@ -82,9 +82,11 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
         t0 = time.perf_counter()
         ai: AIMessage = await model.ainvoke(messages)
         usage = rt.usage.record(f"{spec.name}#{iteration}", ai.usage_metadata,
-                                int((time.perf_counter() - t0) * 1000))
+                                int((time.perf_counter() - t0) * 1000), responding_model(ai))
         await rt.emit({"type": "llm_call", "agent": spec.name, "purpose": "tool selection" if ai.tool_calls else "answer",
-                       **usage, "tool_calls_requested": [tc["name"] for tc in ai.tool_calls]})
+                       **usage, "tool_calls_requested": [tc["name"] for tc in ai.tool_calls],
+                       # exactly what the model asked for, before the host resolved references
+                       "model_arguments": [sanitise_arguments(tc.get("args") or {}) for tc in ai.tool_calls]})
         messages.append(ai)
 
         if not ai.tool_calls:
@@ -99,6 +101,12 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
                 messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
                 calls.append({"tool": name, "ok": False})
                 continue
+            guard_error = check_id_lists(raw_args)
+            if guard_error:
+                messages.append(ToolMessage(content=f"TOOL ERROR: {guard_error}", tool_call_id=tc["id"]))
+                calls.append({"tool": name, "ok": False, "guard": "id_list"})
+                await rt.emit({"type": "guard_blocked", "agent": spec.name, "tool": name, "reason": guard_error})
+                continue
             args, used_selection = resolve_context_references(raw_args, ctx.selected_student_ids)
             if used_selection and not ctx.selected_student_ids:
                 content = "TOOL ERROR: '@selected' was used but no student group is selected yet."
@@ -109,7 +117,13 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
                                                    agent=spec.name))
             calls.append({"tool": name, "server": tool.server, "ok": result.ok, "duration_ms": result.duration_ms})
             if result.ok and result.structured:
-                changed = apply_updates(ctx, result.structured.get("context_updates"))
+                updates = dict(result.structured.get("context_updates") or {})
+                if used_selection and ctx.selection_description and "selection_description" in updates:
+                    # narrowing an existing group: keep the lineage so "why this group?" stays explainable
+                    updates["selection_description"] = f"{ctx.selection_description} -> narrowed to: {updates['selection_description']}"
+                    updates["selection_criteria"] = {"narrowed_from": ctx.selection_criteria,
+                                                     "filter": updates.get("selection_criteria")}
+                changed = apply_updates(ctx, updates)
                 if changed:
                     await rt.emit({"type": "context_updated", "agent": spec.name, "changed": changed,
                                    "context": _context_preview(ctx)})

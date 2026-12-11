@@ -11,7 +11,7 @@ import time
 
 from langchain_core.messages import HumanMessage, ToolMessage
 
-from backend.agents.llm import get_chat_model, provider_label
+from backend.agents.llm import get_chat_model, provider_label, responding_model
 from backend.config import get_settings
 
 TOOL = {
@@ -42,7 +42,7 @@ def list_gemini_models() -> None:
 
 async def main() -> None:
     label = provider_label()
-    print(f"Provider: {label['provider']}  model: {label['model']}  mode: {label['mode']}")
+    print(f"Provider: {label['provider']}  model: {label['model']}  fallbacks: {label['fallbacks']}  mode: {label['mode']}")
     if label["provider"] == "gemini":
         list_gemini_models()
 
@@ -50,7 +50,7 @@ async def main() -> None:
     q = HumanMessage("Which Physics students scored below 40%?")
     t0 = time.perf_counter()
     first = await llm.ainvoke([q])
-    print(f"  turn 1 ({(time.perf_counter() - t0):.1f}s): tool_calls={first.tool_calls} usage={first.usage_metadata}")
+    print(f"  turn 1 ({(time.perf_counter() - t0):.1f}s) by {responding_model(first)}: tool_calls={first.tool_calls} usage={first.usage_metadata}")
     if not first.tool_calls:
         print("  FAIL: model did not call the tool.")
         return

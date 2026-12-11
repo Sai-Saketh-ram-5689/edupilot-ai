@@ -1,6 +1,7 @@
 import { ArrowUp, Bot, PanelRightOpen, Sparkles, User } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { getConversation, getSystemStatus, listConversations, streamChat } from './api'
 import { ResultCard } from './components/Cards'
 import { ExecutionPanel } from './components/ExecutionPanel'
@@ -133,7 +134,7 @@ function Message({ m }: { m: ChatMessage }) {
       <div className={`min-w-0 ${isUser ? 'max-w-[80%]' : 'flex-1'}`}>
         <div className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${isUser ? 'bg-brand-600 text-white' : m.error ? 'border border-rose-200 bg-rose-50 text-rose-800' : 'border border-slate-200 bg-white'}`}>
           {m.pending && !m.content ? <span className="text-slate-400">Working on it...</span>
-            : <div className="prose-chat"><ReactMarkdown>{m.content}</ReactMarkdown></div>}
+            : <div className="prose-chat"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown></div>}
         </div>
         {m.cards.map((c, i) => <ResultCard key={i} card={c} />)}
       </div>

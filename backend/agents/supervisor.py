@@ -1,4 +1,4 @@
-"""LangGraph supervisor: plan -> execute steps (one specialist each) -> respond.
+r"""LangGraph supervisor: plan -> execute steps (one specialist each) -> respond.
 
     START -> plan --(workflow)--> execute --(more steps)--> execute ... --> respond -> END
                  \--(clarify / direct / out_of_scope)-------------------> respond
@@ -21,8 +21,9 @@ from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
 from backend.agents.context import AcademicContext
+from backend.agents.llm import responding_model
 from backend.agents.prompts import PLANNER_PROMPT, SUMMARY_PROMPT
-from backend.agents.registry import available_agents
+from backend.agents.registry import PLANNED_CAPABILITIES, available_agents
 from backend.agents.specialist import RunRuntime, message_text, run_specialist
 from backend.config import get_settings
 
@@ -36,7 +37,7 @@ class PlanStep(BaseModel):
 
 
 class Plan(BaseModel):
-    intent: Literal["workflow", "clarify", "direct", "out_of_scope"]
+    intent: Literal["workflow", "clarify", "direct", "unavailable", "out_of_scope"]
     reply: str | None = Field(default=None, description="Message to the teacher for clarify/direct/out_of_scope.")
     steps: list[PlanStep] = Field(default_factory=list, description="Ordered steps for intent='workflow'.")
 
@@ -56,6 +57,9 @@ async def plan_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dic
     ctx = AcademicContext(**(state.get("context") or {}))
     agents = available_agents({s["name"] for s in rt.hub.status()["servers"] if s["status"] == "connected"})
     catalog = "\n".join(f"- {a.name}: {a.description}" for a in agents.values())
+    missing = [c for name, c in PLANNED_CAPABILITIES.items() if name not in agents]
+    if missing:
+        catalog += "\n" + "\n".join(f"- [NOT AVAILABLE] {c}" for c in missing)
     system = PLANNER_PROMPT.format(max_steps=settings.max_plan_steps, agents=catalog,
                                    today=f"{date.today().isoformat()} ({date.today():%A})",
                                    context=ctx.for_prompt())
@@ -66,8 +70,9 @@ async def plan_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dic
     t0 = time.perf_counter()
     planner = rt.llm.with_structured_output(Plan, include_raw=True)
     out = await planner.ainvoke([SystemMessage(system), *history])
-    usage = rt.usage.record("supervisor.plan", getattr(out.get("raw"), "usage_metadata", None),
-                            int((time.perf_counter() - t0) * 1000))
+    raw = out.get("raw")
+    usage = rt.usage.record("supervisor.plan", getattr(raw, "usage_metadata", None),
+                            int((time.perf_counter() - t0) * 1000), responding_model(raw))
     await rt.emit({"type": "llm_call", "agent": "supervisor", "purpose": "planning", **usage})
 
     plan: Plan | None = out.get("parsed")
@@ -115,7 +120,8 @@ async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
         t0 = time.perf_counter()
         body = "\n\n".join(f"Step {i + 1} ({r['agent']}): {r['answer']}" for i, r in enumerate(results))
         ai = await rt.llm.ainvoke([SystemMessage(SUMMARY_PROMPT), HumanMessage(body)])
-        usage = rt.usage.record("supervisor.summary", ai.usage_metadata, int((time.perf_counter() - t0) * 1000))
+        usage = rt.usage.record("supervisor.summary", ai.usage_metadata, int((time.perf_counter() - t0) * 1000),
+                                responding_model(ai))
         await rt.emit({"type": "llm_call", "agent": "supervisor", "purpose": "summary", **usage})
         text = message_text(ai).strip()
     return {"messages": [AIMessage(content=text or "Done.")]}

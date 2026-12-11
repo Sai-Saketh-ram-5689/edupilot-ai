@@ -26,9 +26,12 @@ class Settings(BaseSettings):
     # ---- LLM -------------------------------------------------------------
     llm_provider: LLMProvider = "gemini"
     llm_model: str | None = None  # None -> provider default (see backend/agents/llm.py)
+    # Comma-separated fallback models tried in order if the primary fails (503/504/timeout).
+    # None -> provider default chain; "" -> no fallbacks.
+    llm_fallback_models: str | None = None
     llm_temperature: float = 0.1
-    llm_timeout_seconds: int = 60
-    llm_max_retries: int = 2
+    llm_timeout_seconds: int = 30
+    llm_max_retries: int = 0  # SDK-level retries; our fallback chain handles transient errors
 
     google_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
