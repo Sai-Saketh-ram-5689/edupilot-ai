@@ -60,11 +60,15 @@ def calculate_class_statistics(
 ) -> ToolOutput:
     """Class-level statistics for one exam: average, median, pass rate, highest/lowest,
     absentees, count below a threshold, and top performers. Optionally per section."""
+    # Deterministic guard: several sections requested -> always break them down, so a
+    # model can never present combined numbers as if they were per-section.
+    compare_sections = compare_sections or bool(class_ids and len(class_ids) > 1)
     with session_scope() as s:
         exam = svc.resolve_exam(s, exam_id, subject)
         stats = svc.class_statistics(s, exam, class_ids, compare_sections, pass_mark_pct, threshold_pct)
     o = stats["overall"]
-    summary = (f"{exam.title}: average {o['average_pct']}%, pass rate {o['pass_pct']}%, "
+    scope = "all sections combined" if not class_ids else ", ".join(stats.get("by_class", {}) or class_ids) + " combined"
+    summary = (f"{exam.title} ({scope}): average {o['average_pct']}%, pass rate {o['pass_pct']}%, "
                f"{o[f'below_{threshold_pct:g}_count']} below {threshold_pct:g}%, {o['absent']} absent.")
     if compare_sections:
         summary += " By section: " + "; ".join(f"{c} avg {v['average_pct']}%" for c, v in stats["by_class"].items()) + "."
@@ -101,9 +105,11 @@ def filter_students(
     description = f"{exam.title}: students " + (" ".join(parts) if parts else "(all)")
     summary = f"{res['count']} students found ({description})."
     if res["excluded_absent"]:
-        summary += f" {len(res['excluded_absent'])} absent students excluded."
+        n = len(res['excluded_absent'])
+        summary += f" {n} absent student{'s' if n != 1 else ''} excluded."
     if res["at_threshold_not_included"]:
-        summary += f" {len(res['at_threshold_not_included'])} students scored exactly the threshold and are not included."
+        n = len(res['at_threshold_not_included'])
+        summary += f" {n} student{'s' if n != 1 else ''} scored exactly {below_pct:g}% and {'are' if n != 1 else 'is'} not included."
     return ToolOutput(
         summary=summary, data=res, display="student_table",
         context_updates={

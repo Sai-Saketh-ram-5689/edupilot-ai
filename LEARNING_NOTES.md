@@ -109,6 +109,71 @@ Uploaded docs and student answers are **data**. We wrap them in tags, tell the m
 not to follow instructions inside them, never give the model high-impact tools, and log
 everything. (Connects to your LLM Shield project, so mention it in the interview.)
 
+## 11. MCP SDK v2 in practice (what we verified on day 1)
+- `FastMCP` was renamed `MCPServer` (`from mcp.server.mcpserver import MCPServer`). Types are snake_case
+  (`input_schema`, `structured_content`, `is_error`).
+- A tool's **parameters** (with `Annotated[..., Field(description=...)]`) become the JSON Schema the
+  client sees in `tools/list`. Its **return type** (a Pydantic model) becomes `output_schema` and the
+  result arrives as `structured_content`. **Where:** `backend/mcp_servers/analytics_server.py`.
+- Errors: Pydantic validation errors and `ToolError("...")` reach the client with their message
+  (the model can self-correct). Any *other* exception is masked as "Error executing tool X", so
+  internals don't leak. We convert our `DomainError` into `ToolError` on purpose.
+- **Interview Q:** *How does the model know what arguments a tool takes?* → `tools/list` returns the
+  JSON Schema generated from the Python type hints; our adapter forwards it to the LLM.
+
+## 12. The custom MCP → LLM adapter (`backend/agents/tool_adapter.py`)
+- **Schema simplification:** Pydantic emits `anyOf: [X, null]` for optional params, plus `title` and
+  `$defs`. Several providers (Gemini especially) reject or mis-handle these, so we rewrite
+  `Optional[X]` → `X` (optional = not in `required`) and inline `$ref`s. The meaning stays the same.
+- **Hidden host arguments:** `conversation_id` is removed from what the LLM sees and injected by the
+  hub, so the model can't read or write another conversation's data.
+- **LLM view vs UI view:** the model gets a summary + truncated data (≤15 list items). The UI gets the
+  full result. This saves tokens and stays within Groq's 8K tokens/min limit.
+- **`@selected` reference:** the model passes `student_ids=["@selected"]` and the host substitutes the
+  authoritative list from conversation state. Small models are bad at copying 20 IDs, so this
+  removes a whole class of hallucination.
+- **Interview Q:** *Why not langchain-mcp-adapters?* → v2 SDK compatibility was unclear, and we
+  needed these four behaviours anyway. It's ~100 lines we fully understand.
+
+## 13. Structured conversation memory (`backend/agents/context.py`)
+- Two kinds of memory: (1) **transcript** (user/assistant text, last 10 turns, in the LangGraph
+  checkpoint) and (2) **AcademicContext** (exam ID, selected student IDs, selection criteria, …).
+- Tools *propose* `context_updates`; a **reducer** applies only whitelisted keys. A server can't
+  write arbitrary state, and follow-ups ("them", "only Section B", "why this group?") resolve
+  from facts, not from the model re-reading tables.
+- Persisted by `AsyncSqliteSaver` with `thread_id = conversation_id`, so it survives restarts.
+- **Interview Q:** *What's the difference between a checkpointer and a vector memory?* → the checkpoint
+  stores exact graph state per thread (short-term, structured). Vector memory retrieves fuzzy
+  long-term facts. We only need the former.
+
+## 14. LangGraph supervisor as built (`backend/agents/supervisor.py`)
+- Nodes: `plan` (structured `Plan` via `with_structured_output(include_raw=True)` so we still get token
+  usage), `execute` (loops once per step), `respond`. Conditional edges route clarify/direct/
+  out-of-scope straight to `respond`.
+- Runtime objects (hub, LLM, event sink) are passed as LangGraph **context** (`context_schema`), not
+  state. State gets checkpointed; sockets and subprocess handles must not be.
+- Guard rails in code, not just prompts: unknown agents are dropped, steps are capped, and if the
+  plan is empty we fall back to a clarification.
+- Cost optimisation: single-step plans return the agent's answer directly (no extra summary call).
+
+## 15. Server-Sent Events for the execution inspector
+- `POST /api/chat` returns `text/event-stream`. Each agent/tool/LLM event is pushed into an
+  `asyncio.Queue` by an **event sink** stored in a `ContextVar` (per request task). The HTTP
+  generator drains the queue.
+- Why a ContextVar: the MCP hub emits `tool_started`/`tool_finished` without knowing which HTTP
+  request it serves. Each asyncio task has its own context, so concurrent users don't mix events.
+- The browser uses `fetch` + `ReadableStream` (not `EventSource`, which only supports GET).
+
+## 16. Testing an agent system without paying for tokens
+- `tests/test_orchestration.py` uses a **scripted chat model** (a test double that replays prewritten
+  tool calls). Everything else is real: LangGraph, MCP subprocesses, SQLite, context reducer.
+- That tests *our* code deterministically: routing, `@selected` expansion, memory across turns, error
+  feedback. *Model quality* is measured separately by the eval suite against the live model.
+- Lesson from day 1: the offline 3B model invented section filters and once presented combined
+  stats as per-section numbers. **Fix in the tool, not the prompt:** when more than one section is
+  requested, the tool now always returns a per-section breakdown. Deterministic guards beat
+  prompt instructions.
+
 ---
 
 ## How to add a 6th workflow (interview drill)
@@ -135,3 +200,8 @@ month? Draft messages to their parents.")
 | D5 | DB-backed approvals | Model can't self-approve; auditable; restart-safe | LangGraph `interrupt()` only |
 | D6 | SSE not WebSocket | One-way event stream suffices | WebSocket |
 | D7 | fastembed not sentence-transformers | No torch on a 4 GB GPU laptop | HF Transformers, API embeddings |
+| D8 | Native `langchain-google-genai` for Gemini (not OpenAI-compat endpoint) | Native client handles Gemini 3 tool-call details | OpenAI-compatible endpoint |
+| D9 | `@selected` token resolved by the host | Removes ID-copying hallucinations | Model passes full ID lists |
+| D10 | Tools return `context_updates`; host whitelists keys | Deterministic, auditable memory | Model summarises state in prose |
+| D11 | Runtime deps as LangGraph `context`, not state | Unserialisable objects must not be checkpointed | Globals / config["configurable"] |
+| D12 | Strict "below X%" + report students exactly at X% separately | Teachers ask about boundary cases | Silent `<=` |

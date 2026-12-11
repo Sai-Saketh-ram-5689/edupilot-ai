@@ -1,0 +1,142 @@
+"""LangGraph supervisor: plan -> execute steps (one specialist each) -> respond.
+
+    START -> plan --(workflow)--> execute --(more steps)--> execute ... --> respond -> END
+                 \--(clarify / direct / out_of_scope)-------------------> respond
+
+State (checkpointed per conversation thread): the transcript (user + assistant
+text), the structured AcademicContext, and the current plan. Runtime objects
+(MCP hub, LLM, event sink) are passed as LangGraph *context*, never persisted.
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import date
+from typing import Annotated, Any, Literal, TypedDict
+
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.runtime import Runtime
+from pydantic import BaseModel, Field
+
+from backend.agents.context import AcademicContext
+from backend.agents.prompts import PLANNER_PROMPT, SUMMARY_PROMPT
+from backend.agents.registry import available_agents
+from backend.agents.specialist import RunRuntime, message_text, run_specialist
+from backend.config import get_settings
+
+HISTORY_TURNS = 10
+
+
+# --------------------------------------------------------------------------- plan schema
+class PlanStep(BaseModel):
+    agent: str = Field(description="Name of the specialist agent that performs this step.")
+    instruction: str = Field(description="Self-contained instruction for that agent.")
+
+
+class Plan(BaseModel):
+    intent: Literal["workflow", "clarify", "direct", "out_of_scope"]
+    reply: str | None = Field(default=None, description="Message to the teacher for clarify/direct/out_of_scope.")
+    steps: list[PlanStep] = Field(default_factory=list, description="Ordered steps for intent='workflow'.")
+
+
+class SupervisorState(TypedDict, total=False):
+    messages: Annotated[list[AnyMessage], add_messages]
+    context: dict[str, Any]
+    plan: dict[str, Any] | None
+    step_index: int
+    step_results: list[dict[str, Any]]
+
+
+# --------------------------------------------------------------------------- nodes
+async def plan_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dict[str, Any]:
+    rt = runtime.context
+    settings = get_settings()
+    ctx = AcademicContext(**(state.get("context") or {}))
+    agents = available_agents({s["name"] for s in rt.hub.status()["servers"] if s["status"] == "connected"})
+    catalog = "\n".join(f"- {a.name}: {a.description}" for a in agents.values())
+    system = PLANNER_PROMPT.format(max_steps=settings.max_plan_steps, agents=catalog,
+                                   today=f"{date.today().isoformat()} ({date.today():%A})",
+                                   context=ctx.for_prompt())
+    history = state.get("messages", [])[-HISTORY_TURNS:]
+
+    await rt.emit({"type": "agent_started", "agent": "supervisor", "title": "Supervisor",
+                   "instruction": "Understand the request and plan which agents to use."})
+    t0 = time.perf_counter()
+    planner = rt.llm.with_structured_output(Plan, include_raw=True)
+    out = await planner.ainvoke([SystemMessage(system), *history])
+    usage = rt.usage.record("supervisor.plan", getattr(out.get("raw"), "usage_metadata", None),
+                            int((time.perf_counter() - t0) * 1000))
+    await rt.emit({"type": "llm_call", "agent": "supervisor", "purpose": "planning", **usage})
+
+    plan: Plan | None = out.get("parsed")
+    if plan is None:
+        plan = Plan(intent="clarify", reply="I couldn't work out a plan for that request. Could you rephrase it?")
+    # Guard rails: drop unknown agents, cap the number of steps.
+    plan.steps = [s for s in plan.steps if s.agent in agents][: settings.max_plan_steps]
+    if plan.intent == "workflow" and not plan.steps:
+        plan = Plan(intent="clarify", reply=plan.reply or
+                    "I can help with exam analytics, question papers, evaluation, learning plans and "
+                    "scheduling. What would you like to do?")
+
+    await rt.emit({"type": "plan_created", "intent": plan.intent,
+                   "steps": [s.model_dump() for s in plan.steps]})
+    await rt.emit({"type": "agent_finished", "agent": "supervisor", "ok": True})
+    return {"plan": plan.model_dump(), "step_index": 0, "step_results": []}
+
+
+async def execute_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dict[str, Any]:
+    rt = runtime.context
+    plan = Plan(**state["plan"])
+    idx = state.get("step_index", 0)
+    step = plan.steps[idx]
+    ctx = AcademicContext(**(state.get("context") or {}))
+    ctx.active_workflow = step.agent
+    agents = available_agents({s["name"] for s in rt.hub.status()["servers"] if s["status"] == "connected"})
+    user_request = message_text(state["messages"][-1]) if state.get("messages") else ""
+
+    await rt.emit({"type": "step_started", "index": idx, "total": len(plan.steps), "agent": step.agent})
+    result = await run_specialist(agents[step.agent], step.instruction, user_request, ctx, rt)
+    results = [*state.get("step_results", []),
+               {"agent": result.agent, "instruction": result.instruction, "answer": result.answer, "ok": result.ok}]
+    return {"context": ctx.model_dump(), "step_index": idx + 1, "step_results": results}
+
+
+async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dict[str, Any]:
+    rt = runtime.context
+    plan = Plan(**state["plan"])
+    results = state.get("step_results", [])
+    if plan.intent != "workflow":
+        text = plan.reply or "Could you tell me a bit more about what you need?"
+    elif len(results) == 1:
+        text = results[0]["answer"]
+    else:
+        t0 = time.perf_counter()
+        body = "\n\n".join(f"Step {i + 1} ({r['agent']}): {r['answer']}" for i, r in enumerate(results))
+        ai = await rt.llm.ainvoke([SystemMessage(SUMMARY_PROMPT), HumanMessage(body)])
+        usage = rt.usage.record("supervisor.summary", ai.usage_metadata, int((time.perf_counter() - t0) * 1000))
+        await rt.emit({"type": "llm_call", "agent": "supervisor", "purpose": "summary", **usage})
+        text = message_text(ai).strip()
+    return {"messages": [AIMessage(content=text or "Done.")]}
+
+
+def _after_plan(state: SupervisorState) -> str:
+    plan = state.get("plan") or {}
+    return "execute" if plan.get("intent") == "workflow" and plan.get("steps") else "respond"
+
+
+def _after_execute(state: SupervisorState) -> str:
+    return "execute" if state.get("step_index", 0) < len((state.get("plan") or {}).get("steps", [])) else "respond"
+
+
+def build_graph(checkpointer: Any = None):  # noqa: ANN201
+    g = StateGraph(SupervisorState, context_schema=RunRuntime)
+    g.add_node("plan", plan_node)
+    g.add_node("execute", execute_node)
+    g.add_node("respond", respond_node)
+    g.add_edge(START, "plan")
+    g.add_conditional_edges("plan", _after_plan, {"execute": "execute", "respond": "respond"})
+    g.add_conditional_edges("execute", _after_execute, {"execute": "execute", "respond": "respond"})
+    g.add_edge("respond", END)
+    return g.compile(checkpointer=checkpointer)

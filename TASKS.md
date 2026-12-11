@@ -7,28 +7,33 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` cut/deferred
 - [x] Inspect environment (uv 0.10.6, Py 3.12.12, Ollama + qwen2.5:3b, RTX 3050 4 GB; Node & Docker missing)
 - [x] Research LLM pricing / tool support; recommend provider
 - [x] Planning files: CLAUDE.md, PROJECT_PLAN.md, ARCHITECTURE.md, TASKS.md, LEARNING_NOTES.md
-- [ ] **User review of plan** ← blocking
-- [ ] User: Gemini API key in `.env` (free tier); optional Groq key
-- [ ] User: approve Node.js LTS install (winget); optional Docker Desktop
+- [x] User review of plan (approved 11 Dec)
+- [ ] User: Gemini API key in `.env` (free tier); optional Groq key  ← needed for live-model testing
+- [x] Node.js LTS installed via winget (v26.15.0, npm 11.21.3). Docker deferred.
 
-## Phase 1 — Foundation
-- [ ] `uv init`, pin Python 3.12, dependencies, `.gitignore`, `.env.example`, `backend/config.py`
-- [ ] Verify installed `mcp` SDK API (server decorator + `ClientSession` + stdio client)
-- [ ] SQLAlchemy models + session
-- [ ] Deterministic seed generator with edge cases; `--reset` flag
-- [ ] Synthetic Class 10 Physics chapter PDFs (Electricity, Light) in `sample_data/`
-- [ ] `analytics_server` (first MCP server) + services/analytics.py
-- [ ] MCP client hub: spawn, initialise, discover, call, timeout, log, close
-- [ ] `mcp_client.inspect` CLI
-- [ ] Tests: services unit tests, MCP integration test (real stdio)
+## Phase 1 — Foundation ✅ (commit ed3bedb)
+- [x] `uv init`, Python 3.12.12, dependencies locked in uv.lock, `.gitignore`, `.env.example`, `backend/config.py`
+- [x] Verified installed `mcp` 2.3.0 API by spike (MCPServer, ClientSession, stdio_client, snake_case types)
+- [x] SQLAlchemy models + session (WAL mode for multi-process access)
+- [x] Deterministic seed generator with edge cases; `--reset` flag
+- [ ] Synthetic Class 10 Physics chapter PDFs in `sample_data/` → moved to Phase 3 (needed by W1)
+- [x] `analytics_server` (7 tools) + services/analytics.py
+- [x] MCP client hub: spawn, initialise, discover, call, timeout, log (DB), close
+- [x] `mcp_client.inspect` CLI
+- [x] Tests: services unit tests, MCP integration test (real stdio)
 
-## Phase 2 — LLM + first vertical slice
-- [ ] LLM provider adapter (gemini / groq / openai / ollama), token + latency accounting
-- [ ] Spike: multi-turn tool calling on chosen Gemini model
-- [ ] MCP tool → LLM tool adapter (JSON Schema passthrough)
-- [ ] Analytics agent loop; "Show students below 40%" end-to-end
-- [ ] Follow-up "only Section B" via context
-- [ ] `/api/chat` SSE (minimal)
+## Phase 2 — LLM + first vertical slice ✅
+- [x] LLM provider factory (gemini / groq / openai / ollama), token + latency accounting, cost estimate
+- [~] Spike: multi-turn tool calling on Gemini — script ready (`backend.agents.check_llm`), waiting for key
+- [x] Custom MCP → LLM tool adapter (schema simplification, hidden host args, LLM view vs UI view)
+- [x] `@selected` context reference resolved by host (model never re-types IDs)
+- [x] LangGraph supervisor (plan → execute → respond) with AsyncSqliteSaver memory per conversation
+- [x] Analytics agent loop; "Show students below 40%" end-to-end (verified offline with Ollama)
+- [x] Follow-up "Show only Section B" via context (verified offline with Ollama)
+- [x] `/api/chat` SSE + conversations + system status endpoints
+- [x] Minimal frontend: sidebar, chat, result cards (tables, stats, charts), execution inspector
+- [x] Orchestration tests with scripted test-double LLM (17 tests passing)
+- [x] Robustness fix found in testing: multi-section stats always broken down per section
 
 ## Phase 3 — Orchestration + all workflows
 - [ ] AcademicContext + LangGraph checkpointer

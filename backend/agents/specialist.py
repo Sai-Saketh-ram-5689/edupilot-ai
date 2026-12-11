@@ -1,0 +1,137 @@
+"""Specialist agent loop (ReAct-style tool calling over MCP).
+
+    instruction -> LLM(with only this agent's MCP tools) -> tool_calls?
+        yes -> execute each via MCPHub (real tools/call) -> feed results back -> repeat
+        no  -> final answer
+Bounded by MAX_AGENT_ITERATIONS. Every LLM call and tool call emits a real event.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+
+from backend.agents.context import AcademicContext, apply_updates
+from backend.agents.llm import UsageTracker
+from backend.agents.prompts import specialist_system_prompt
+from backend.agents.registry import AgentSpec
+from backend.agents.tool_adapter import llm_view, resolve_context_references, to_llm_tool
+from backend.config import get_settings
+from backend.mcp_client.hub import CallContext, EventSink, MCPHub
+
+
+@dataclass
+class RunRuntime:
+    """Per-request dependencies (never checkpointed)."""
+
+    hub: MCPHub
+    llm: BaseChatModel
+    usage: UsageTracker
+    emit: EventSink
+    conversation_id: str
+    run_id: str
+    cards: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class StepResult:
+    agent: str
+    instruction: str
+    answer: str
+    tool_calls: list[dict[str, Any]]
+    ok: bool
+
+
+def message_text(msg: BaseMessage) -> str:
+    content = msg.content
+    if isinstance(content, str):
+        return content
+    parts = []
+    for part in content:
+        if isinstance(part, str):
+            parts.append(part)
+        elif isinstance(part, dict) and part.get("type") == "text":
+            parts.append(part.get("text", ""))
+    return "".join(parts)
+
+
+async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
+                         ctx: AcademicContext, rt: RunRuntime) -> StepResult:
+    settings = get_settings()
+    tools = rt.hub.tools(list(spec.servers))
+    allowed = {t.name: t for t in tools}
+    model = rt.llm.bind_tools([to_llm_tool(t) for t in tools])
+
+    await rt.emit({"type": "agent_started", "agent": spec.name, "title": spec.title,
+                   "instruction": instruction, "servers": list(spec.servers),
+                   "tools_available": sorted(allowed)})
+
+    messages: list[BaseMessage] = [
+        SystemMessage(specialist_system_prompt(spec.instructions, ctx.for_prompt())),
+        HumanMessage(f"Task: {instruction}\n\n(Teacher's original message: {user_request})"),
+    ]
+    calls: list[dict[str, Any]] = []
+    answer = ""
+    ok = True
+
+    for iteration in range(1, settings.max_agent_iterations + 1):
+        t0 = time.perf_counter()
+        ai: AIMessage = await model.ainvoke(messages)
+        usage = rt.usage.record(f"{spec.name}#{iteration}", ai.usage_metadata,
+                                int((time.perf_counter() - t0) * 1000))
+        await rt.emit({"type": "llm_call", "agent": spec.name, "purpose": "tool selection" if ai.tool_calls else "answer",
+                       **usage, "tool_calls_requested": [tc["name"] for tc in ai.tool_calls]})
+        messages.append(ai)
+
+        if not ai.tool_calls:
+            answer = message_text(ai).strip()
+            break
+
+        for tc in ai.tool_calls:
+            name, raw_args = tc["name"], dict(tc.get("args") or {})
+            tool = allowed.get(name)
+            if tool is None:  # model asked for a tool this agent is not allowed to use
+                content = f"TOOL ERROR: '{name}' is not available to the {spec.title}. Use one of: {sorted(allowed)}."
+                messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
+                calls.append({"tool": name, "ok": False})
+                continue
+            args, used_selection = resolve_context_references(raw_args, ctx.selected_student_ids)
+            if used_selection and not ctx.selected_student_ids:
+                content = "TOOL ERROR: '@selected' was used but no student group is selected yet."
+                messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
+                continue
+            result = await rt.hub.call(tool.server, name, args,
+                                       CallContext(conversation_id=rt.conversation_id, run_id=rt.run_id,
+                                                   agent=spec.name))
+            calls.append({"tool": name, "server": tool.server, "ok": result.ok, "duration_ms": result.duration_ms})
+            if result.ok and result.structured:
+                changed = apply_updates(ctx, result.structured.get("context_updates"))
+                if changed:
+                    await rt.emit({"type": "context_updated", "agent": spec.name, "changed": changed,
+                                   "context": _context_preview(ctx)})
+                if result.structured.get("display"):
+                    card = {"type": "card", "agent": spec.name, "tool": name, "server": tool.server,
+                            "display": result.structured["display"], "summary": result.structured.get("summary"),
+                            "data": result.structured.get("data", {})}
+                    rt.cards.append(card)
+                    await rt.emit(card)
+            messages.append(ToolMessage(content=llm_view(result.structured, result.text, result.ok, result.error),
+                                        tool_call_id=tc["id"]))
+    else:
+        ok = False
+        answer = (f"I stopped after {settings.max_agent_iterations} tool steps without a final answer. "
+                  "Please rephrase or narrow the request.")
+
+    await rt.emit({"type": "agent_finished", "agent": spec.name, "ok": ok, "tool_calls": len(calls)})
+    return StepResult(agent=spec.name, instruction=instruction, answer=answer, tool_calls=calls, ok=ok)
+
+
+def _context_preview(ctx: AcademicContext) -> dict[str, Any]:
+    d = ctx.model_dump(exclude_none=True)
+    d["selected_student_count"] = len(ctx.selected_student_ids)
+    d["selected_student_ids"] = ctx.selected_student_ids[:8]
+    return {k: v for k, v in d.items() if v not in ([], {}, "")}
