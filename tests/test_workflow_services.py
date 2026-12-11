@@ -18,11 +18,11 @@ from backend.services import approvals as apr
 from backend.services import assessment, documents, evaluation, learning, scheduling
 from backend.services.analytics import filter_students as _filter
 from backend.services.analytics import resolve_exam
+from backend.services.common import DomainError
 
 
 def filter_students(s, subject: str, below_pct: float, class_ids: list[str] | None = None) -> dict:
     return _filter(s, resolve_exam(s, None, subject), max_pct=below_pct, class_ids=class_ids)
-from backend.services.common import DomainError
 
 SAMPLE = Path(__file__).resolve().parents[1] / "sample_data" / "class10_physics_ch1_electricity.pdf"
 
@@ -265,3 +265,42 @@ def test_upload_validation_reports_problems(tmp_path):
     kinds = {i["type"] for i in res["issues"]}
     assert {"unknown_questions", "duplicate_students", "unknown_students"} <= kinds
     assert res["students"] == 1
+
+
+def _finalise_batch(s, exam: m.Examination, students: list[str], correct: bool, tmp: Path) -> str:
+    qs = sorted(exam.questions, key=lambda q: q.number)
+    lines = ["student_id," + ",".join(f"Q{q.number}" for q in qs)]
+    for sid in students:
+        lines.append(sid + "," + ",".join(("B" if correct else "A") if q.qtype == "mcq" else "Some answer text" for q in qs))
+    tmp.write_text("\n".join(lines), encoding="utf-8")
+    doc, _ = documents.register_file(s, tmp, tmp.name)
+    b = evaluation.load_submissions(s, doc.id, exam.id, "t-refinal")["batch_id"]
+    evaluation.grade_objective(s, b)
+    for q in qs:
+        if q.qtype != "mcq":
+            evaluation.record_rubric_scores(s, b, q.number, [
+                {"student_id": sid, "criteria": [c["marks"] if correct else 0 for c in q.rubric],
+                 "feedback": "-", "confidence": 0.9} for sid in students])
+    appr = evaluation.propose_finalise(s, b, "t-refinal")["approval"]["approval_id"]
+    apr.transition(s, appr, ("pending",), "approved")
+    evaluation.execute_finalise(s, appr)
+    return b
+
+
+def test_re_evaluation_supersedes_earlier_final_marks(tmp_path):
+    """Finalising a second batch must replace, not add to, the first batch's marks."""
+    from backend.services.analytics import load_results, topic_performance
+
+    students = ["S0001", "S0002"]
+    with session_scope() as s:
+        exam = _ready_paper(s)
+        _finalise_batch(s, exam, students, True, tmp_path / "first.csv")
+        second = _finalise_batch(s, exam, students, False, tmp_path / "second.csv")
+        topics = topic_performance(s, exam, student_ids=students)
+        possible = sum(i["questions"] for i in topics["items"])
+        assert possible == len(exam.questions)
+        assert all(i["average_pct"] == 0 for i in topics["items"]), "only the latest (all-wrong) batch may count"
+        df = load_results(s, exam, student_ids=students).df
+        assert len(df) == 2 and (df["marks"] == 0).all()
+        old = s.scalars(select(m.Result).where(m.Result.exam_id == exam.id, m.Result.status == "superseded")).all()
+        assert len(old) == 2 and all(r.batch_id != second for r in old)

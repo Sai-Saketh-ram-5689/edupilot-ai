@@ -135,7 +135,9 @@ def _strip_running_lines(blocks: list[Block], pages: int) -> list[Block]:
     """Drop headers/footers: lines (ignoring digits) that repeat on >= 50% of pages."""
     if pages < 3:
         return blocks
-    norm = lambda t: re.sub(r"\d+", "#", t.strip().lower())
+    def norm(t: str) -> str:
+        return re.sub(r"\d+", "#", t.strip().lower())
+
     per_page = Counter()
     for key in {(b.page, norm(b.text)) for b in blocks}:
         per_page[key[1]] += 1

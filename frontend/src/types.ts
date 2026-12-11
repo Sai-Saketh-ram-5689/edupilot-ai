@@ -47,10 +47,31 @@ export type Card = {
   data: Record<string, any>
 }
 
+export type Attachment = {
+  type?: 'attachment'
+  document_id: string
+  filename: string
+  purpose: string
+  status: string
+  synthetic?: boolean
+  duplicate?: boolean
+}
+
+export type Approval = {
+  approval_id: string
+  action_type: string
+  title: string
+  status: string
+  payload: Record<string, any>
+  result: Record<string, any> | null
+  execution?: { server: string; tool: string; ok: boolean; duration_ms: number; summary: string }
+}
+
 export type ChatMessage = {
   role: 'user' | 'assistant'
   content: string
   cards: Card[]
+  attachments?: Attachment[]
   run_id?: string
   pending?: boolean
   error?: boolean

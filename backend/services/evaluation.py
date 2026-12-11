@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from backend.db import models as m
@@ -393,15 +393,30 @@ def student_feedback(session: Session, batch_id: str, student_id: str) -> dict[s
                           for r in rows]}
 
 
+def _older_final(session: Session, exam_id: str, batch_id: str,
+                 student_ids: list[str]) -> tuple[list[m.Result], list[m.QuestionScore]]:
+    """Final marks for these students in this exam that came from anywhere other than this batch."""
+    results = session.scalars(select(m.Result).where(
+        m.Result.exam_id == exam_id, m.Result.student_id.in_(student_ids), m.Result.status == "final",
+        or_(m.Result.batch_id.is_(None), m.Result.batch_id != batch_id))).all()
+    scores = session.scalars(select(m.QuestionScore).where(
+        m.QuestionScore.exam_id == exam_id, m.QuestionScore.student_id.in_(student_ids),
+        m.QuestionScore.status == "final",
+        or_(m.QuestionScore.batch_id.is_(None), m.QuestionScore.batch_id != batch_id))).all()
+    return list(results), list(scores)
+
+
 def propose_finalise(session: Session, batch_id: str, conversation_id: str | None) -> dict[str, Any]:
     summary = summarise(session, batch_id, conversation_id, export=False)
     if summary["needs_review"]:
         sample = ", ".join(f"{r['student_id']} Q{r['question']}" for r in summary["needs_review"][:6])
         raise DomainError(f"{len(summary['needs_review'])} answers still need manual review ({sample}). Set those marks "
                           "first (e.g. 'give S0003 2 marks for Q10'), then ask to finalise.")
+    ids = [st["student_id"] for st in summary["students"]]
     payload = {"batch_id": summary["batch_id"], "exam_id": summary["exam_id"], "exam_title": summary["exam_title"],
                "students": len(summary["students"]), "average_percentage": summary["average_percentage"],
-               "synthetic": summary["synthetic"]}
+               "synthetic": summary["synthetic"],
+               "replaces_final_for": len(_older_final(session, summary["exam_id"], summary["batch_id"], ids)[0])}
     appr, dup = apr.propose(session, conversation_id, "finalise_marks",
                             f"Finalise marks for {summary['exam_title']} ({len(summary['students'])} students"
                             + (", SYNTHETIC data" if summary["synthetic"] else "") + ")", payload)
@@ -419,6 +434,10 @@ def execute_finalise(session: Session, approval_id: str) -> dict[str, Any]:
     if summary["needs_review"]:
         apr.mark_result(session, a, False, {"error": f"{len(summary['needs_review'])} answers need review"})
         return {"approval": apr.describe(a), "already_executed": False}
+    # A re-evaluation replaces earlier final marks for the same students, so nothing is counted twice.
+    old_results, old_scores = _older_final(session, b.exam_id, b.id, [st["student_id"] for st in summary["students"]])
+    for row in [*old_results, *old_scores]:
+        row.status = "superseded"
     for sc in session.scalars(select(m.QuestionScore).where(m.QuestionScore.batch_id == b.id)).all():
         sc.status = "final"
     for r in session.scalars(select(m.Result).where(m.Result.batch_id == b.id)).all():
@@ -428,7 +447,8 @@ def execute_finalise(session: Session, approval_id: str) -> dict[str, Any]:
     if exam.source == "generated":
         exam.status = "evaluated"  # kept out of 'latest exam' defaults; analysable by explicit exam_id
     report = export_report(session, b, exam, summarise(session, b.id, a.conversation_id, export=False), a.conversation_id)
-    apr.mark_result(session, a, True, {"finalised_students": len(summary["students"]), "report": report})
+    apr.mark_result(session, a, True, {"finalised_students": len(summary["students"]), "report": report,
+                                       "superseded_results": len(old_results)})
     return {"approval": apr.describe(a), "already_executed": False}
 
 

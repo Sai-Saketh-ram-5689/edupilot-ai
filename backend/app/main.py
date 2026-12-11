@@ -211,6 +211,15 @@ def list_approvals(conversation_id: str | None = None, status: str | None = None
         return [approvals_svc.describe(a) for a in approvals_svc.open_for(s, conversation_id, None, statuses)]
 
 
+@app.get("/api/approvals/{approval_id}")
+def get_approval(approval_id: str) -> dict[str, Any]:
+    with session_scope() as s:
+        try:
+            return approvals_svc.describe(approvals_svc.get(s, approval_id))
+        except DomainError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+
 class Decision(BaseModel):
     decided_by: str = Field(default="teacher", max_length=64)
 

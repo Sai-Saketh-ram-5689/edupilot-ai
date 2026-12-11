@@ -28,6 +28,7 @@ flowchart LR
         S3[analytics_server]
         S4[learning_server]
         S5[coordination_server]
+        S6[evaluation_server]
     end
 
     DB[(SQLite: school.db)]
@@ -38,9 +39,9 @@ flowchart LR
     API --> Graph --> Agents
     Agents <--> LLM
     Agents -- tool calls --> Hub
-    Hub -- JSON-RPC over stdio --> S1 & S2 & S3 & S4 & S5
-    S1 & S2 & S3 & S4 & S5 --> DB
-    S1 & S2 & S4 --> Files
+    Hub -- JSON-RPC over stdio --> S1 & S2 & S3 & S4 & S5 & S6
+    S1 & S2 & S3 & S4 & S5 & S6 --> DB
+    S1 & S2 & S4 & S6 --> Files
     Graph --- Ckpt
     Hub --> Events --> UI_Exec
 ```
@@ -59,7 +60,7 @@ edtech_app/
 │   ├── app/                   # FastAPI: main.py (lifespan), routes/, sse.py
 │   ├── agents/                # state.py, supervisor.py, specialists.py, prompts/, llm.py
 │   ├── mcp_client/            # hub.py (sessions, discovery, call, logs), adapter.py, inspect.py
-│   ├── mcp_servers/           # documents_, assessment_, analytics_, learning_, coordination_server.py
+│   ├── mcp_servers/           # documents_, assessment_, evaluation_, analytics_, learning_, coordination_server.py
 │   ├── services/              # pure domain logic used by servers: analytics, rag, pdf, scheduling, grading
 │   ├── db/                    # models.py (SQLAlchemy), session.py, seed.py
 │   └── security/              # validation, redaction, upload checks
@@ -81,14 +82,21 @@ descriptions written for the model, and return **structured content**
 (`{"summary": ..., "data": ..., "ids": ...}`) so the host can update context and the UI
 can render cards.
 
-| Server | Tools (agent-visible) | Backing |
+| Server | Tools (`*` = skill-only, `^` = host-only; the rest are agent-visible) | Backing |
 |---|---|---|
-| **documents_server** — Documents & Learning Resources | `list_documents`, `extract_document`, `list_chapters`, `retrieve_academic_content`, `retrieve_learning_material` | PyMuPDF, chunker, fastembed, FAISS |
-| **assessment_server** — Assessment & Evaluation | `get_question_bank`, `validate_question_paper`, `save_examination`, `export_question_paper`, `get_examination`, `get_answer_key`, `load_submissions`, `evaluate_objective_answers`, `validate_rubric_scores`, `store_evaluation`, `export_marks_report` | SQLite, ReportLab, pandas/openpyxl |
-| **analytics_server** — Academic Records & Analytics | `list_examinations`, `get_student_results`, `calculate_class_statistics`, `filter_students`, `analyse_topic_performance`, `compare_exams`, `generate_performance_chart`, `export_analytics_report` | SQLite + Pandas |
-| **learning_server** — Personalised Learning | `get_student_history`, `identify_learning_gaps`, `save_revision_plan`, `generate_worksheet`, `export_learning_plan` | SQLite, ReportLab |
-| **coordination_server** — Scheduling & Communication | `get_teacher_availability`, `get_classroom_availability`, `check_schedule_conflicts`, `find_available_slots`, `get_parent_contacts`, `draft_parent_notification`, `propose_action` | SQLite calendar + outbox |
-| *(host-only, hidden from LLM)* | `execute_approved_action` (creates calendar event / sends outbox notification / finalises marks) | Requires DB approval row with `status=approved`, idempotency key |
+| **documents** (4) | `list_documents`, `ingest_document`, `list_chapters`, `retrieve_academic_content` | PyMuPDF, chunker, fastembed, FAISS |
+| **assessment** (6) | `create_paper_blueprint*`, `save_question_paper*`, `replace_question*`, `get_question_paper`, `get_paper_downloads`, `list_generated_papers` | SQLite, ReportLab |
+| **evaluation** (11) | `create_synthetic_submissions*`, `load_submissions*`, `grade_mcq_answers*`, `get_descriptive_answers*`, `record_rubric_scores*`, `summarise_evaluation*`, `get_evaluation_results`, `set_manual_score`, `list_submission_batches`, `propose_finalise_marks`, `execute_approved_action^` | SQLite, pandas/openpyxl |
+| **analytics** (7) | `list_examinations`, `calculate_class_statistics`, `filter_students`, `analyse_topic_performance`, `compare_exams`, `get_student_results`, `generate_performance_chart` | SQLite + Pandas |
+| **learning** (3) | `identify_learning_gaps`, `create_worksheets*`, `list_worksheets` | SQLite, ReportLab |
+| **coordination** (9) | `get_teacher_availability`, `get_classroom_availability`, `find_available_slots`, `check_schedule_conflicts`, `propose_remedial_session`, `modify_proposed_session`, `cancel_proposed_action`, `list_pending_approvals`, `execute_approved_action^` | SQLite calendar + outbox (`queued_local`) |
+
+**Total: 6 servers, 40 tools.** `^` tools run only from `POST /api/approvals/{id}/approve`.
+`*` tools run only inside the four host **skills** (`generate_question_paper`, `replace_question_in_paper`,
+`evaluate_answer_sheets`, `generate_worksheets`). Each skill is a fixed pipeline of real MCP calls plus labelled
+"LLM step" generation calls. MCP sampling is not used: it is deprecated in the 2026-07-28 spec (SEP-2577).
+Agents → servers: analytics → analytics; assessment → assessment + documents; evaluation → evaluation + assessment;
+learning → learning + documents; coordinator → coordination.
 
 `create_calendar_event` and `send_approved_notification` from the brief are implemented
 *inside* `execute_approved_action`, so no LLM-visible tool can commit an external action.

@@ -1,4 +1,4 @@
-import { Bot, Brain, CheckCircle2, ChevronDown, ChevronRight, Database, GitBranch, PanelRightClose, Server, Wrench, XCircle } from 'lucide-react'
+import { Bot, Brain, CheckCircle2, ChevronDown, ChevronRight, Database, GitBranch, Layers, PanelRightClose, Server, SkipForward, Wrench, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import type { ExecEvent } from '../types'
 
@@ -72,7 +72,10 @@ function EventRow({ e }: { e: ExecEvent }) {
       )
     case 'llm_call':
       return (
-        <Row icon={<Brain size={14} />} tone="slate" title={`LLM call - ${e.agent} (${e.purpose})`} right={`${e.duration_ms} ms`}>
+        <Row icon={<Brain size={14} />} tone={e.status === 'error' ? 'rose' : 'slate'}
+          title={String(e.purpose ?? '').startsWith('LLM step') ? `${e.purpose} (${e.agent})` : `LLM call - ${e.agent} (${e.purpose})`}
+          right={e.duration_ms !== undefined ? `${e.duration_ms} ms` : undefined}>
+          {e.status === 'error' && <div className="text-rose-700">Output rejected or unavailable: {String(e.error ?? 'invalid structured output')} - nothing was invented.</div>}
           <div className="text-slate-500">
             {e.input_tokens} in / {e.output_tokens} out tokens
             {e.tool_calls_requested && e.tool_calls_requested.length > 0 && <> - selected tool: <span className="font-mono">{e.tool_calls_requested.join(', ')}</span></>}
@@ -107,6 +110,37 @@ function EventRow({ e }: { e: ExecEvent }) {
         </Row>
       )
     }
+    case 'skill_started':
+      return (
+        <Row icon={<Layers size={14} />} tone="violet" title={<span>Skill <span className="font-mono">{String(e.skill)}</span> started</span>}>
+          <div className="text-slate-500">Host pipeline: each data step below is a real MCP call; generation steps are labelled "LLM step".</div>
+          <button onClick={() => setOpen(!open)} className="flex items-center gap-1 text-slate-500 hover:text-slate-700">
+            {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />} arguments (sanitised)
+          </button>
+          {open && <pre className="mt-1 overflow-x-auto rounded bg-slate-50 p-2 text-[11px] text-slate-700">{JSON.stringify(e.arguments, null, 2)}</pre>}
+        </Row>
+      )
+    case 'skill_finished': {
+      const ok = e.status === 'ok'
+      return (
+        <Row icon={ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />} tone={ok ? 'emerald' : 'rose'}
+          title={<span>Skill <span className="font-mono">{String(e.skill)}</span> {ok ? 'finished' : 'failed'}</span>} right={`${e.duration_ms} ms`}>
+          <div className="text-slate-600">{e.summary}</div>
+        </Row>
+      )
+    }
+    case 'step_finished':
+      return e.ok ? null : (
+        <Row icon={<XCircle size={14} />} tone="rose" title={`Step ${Number(e.index) + 1} (${e.agent}) did not complete`}>
+          <div className="text-slate-500">Results from earlier steps are kept.</div>
+        </Row>
+      )
+    case 'step_skipped':
+      return (
+        <Row icon={<SkipForward size={14} />} tone="slate" title={`Step ${Number(e.index) + 1} (${e.agent}) skipped`}>
+          <div className="text-slate-500">{String(e.reason)}</div>
+        </Row>
+      )
     case 'context_updated':
       return (
         <Row icon={<Database size={14} />} tone="slate" title="Conversation context updated">
@@ -116,7 +150,7 @@ function EventRow({ e }: { e: ExecEvent }) {
     case 'llm_fallback':
       return (
         <Row icon={<Brain size={14} />} tone="amber" title="Model fallback">
-          <div className="text-slate-600">{String(e.from_model)} unavailable - switched to {String(e.to_model)}</div>
+          <div className="text-slate-600">{String(e.from_model)} unavailable - {e.retry_after_pause ? `retrying ${String(e.to_model)} after a short pause` : `switched to ${String(e.to_model)}`}</div>
         </Row>
       )
     case 'guard_blocked':

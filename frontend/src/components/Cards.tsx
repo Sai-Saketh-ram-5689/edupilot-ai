@@ -4,6 +4,7 @@ import {
 import { BarChart3, ListChecks, Table2, TrendingDown, Users } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { Card } from '../types'
+import { WORKFLOW_CARDS } from './WorkflowCards'
 
 const PALETTE = ['#14808a', '#e08a2c', '#5b6ee1', '#c2417a', '#4c9a4c']
 
@@ -210,7 +211,7 @@ function ChartCard({ card }: { card: Card }) {
 }
 
 function GenericTable({ card }: { card: Card }) {
-  const rows: any[] = Object.values(card.data).find((v) => Array.isArray(v)) as any[] ?? []
+  const rows: any[] = Object.values(card.data ?? {}).find((v) => Array.isArray(v)) as any[] ?? []
   if (!rows.length || typeof rows[0] !== 'object') return null
   const cols = Object.keys(rows[0]).filter((k) => typeof rows[0][k] !== 'object').slice(0, 7)
   return (
@@ -226,6 +227,8 @@ function GenericTable({ card }: { card: Card }) {
 }
 
 export function ResultCard({ card }: { card: Card }) {
+  const Workflow = WORKFLOW_CARDS[card.display]
+  if (Workflow) return <Workflow card={card} />
   switch (card.display) {
     case 'student_table': return <StudentTable card={card} />
     case 'stats': return <StatsCard card={card} />

@@ -40,26 +40,32 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` cut/deferred
 - [x] Orchestration tests with scripted test-double LLM (17 tests passing)
 - [x] Robustness fix found in testing: multi-section stats always broken down per section
 
-## Phase 3 — Orchestration + all workflows
-- [ ] AcademicContext + LangGraph checkpointer
-- [ ] Supervisor planner (structured `Plan`), executor, summariser
-- [ ] documents_server: upload → extract → chunk → embed → FAISS; retrieval
-- [ ] W1 Assessment: draft → validate (marks, difficulty, duplicates) → save → PDF
-- [ ] W2 Evaluation: load CSV/XLSX → MCQ grading → rubric grading (provisional) → approval → report
-- [ ] W3 Analytics: stats, filters, topics, comparison, chart data, principal report
-- [ ] W4 Learning: gaps → per-student plan + worksheet → PDFs
-- [ ] W5 Coordination: availability, conflicts, slots, drafts, propose_action
-- [ ] Approval endpoints + `execute_approved_action` (idempotent)
-- [ ] Cross-workflow request; follow-ups ("them", "change it to Tuesday")
-- [ ] Demo utility: generate labelled synthetic responses for a given exam
+## Phase 3 — Orchestration + all workflows ✅ (Day 2, commit 901e76e + follow-ups)
+- [x] AcademicContext + LangGraph checkpointer; pending approvals / attachments refreshed from DB each turn
+- [x] Supervisor planner, executor (partial-failure: keep done steps, report skipped), deterministic summary fallback
+- [x] documents_server: upload → validate → SHA-256 dedupe → extract → chunk → fastembed → FAISS; cited retrieval
+- [x] Synthetic Physics chapter PDFs; unfamiliar PDF Q&A verified live (biology notes, correct page cited)
+- [x] W1 Assessment skill: blueprint → retrieval → LLM step per section → validate (marks, rubric, duplicates)
+      → repair ≤2 → PDF paper + answer key; replace Qn / harder / new total / new version = new persistent ID
+- [x] W2 Evaluation skill: CSV/XLSX load with file checks → deterministic MCQ → rubric LLM steps (injection-resistant)
+      → provisional marks → finalise approval → FINAL XLSX; retry of ungraded answers
+- [x] W3 Analytics (Day 1) — provisional marks excluded from totals *and* topic analysis
+- [x] W4 Learning skill: per-student gaps → personalised worksheet PDFs (+ guarded AI notes) + bundle
+- [x] W5 Coordination: availability, conflicts, slots, propose / modify / cancel, masked parent drafts
+- [x] Approval endpoints + host-only `execute_approved_action` (atomic, idempotent, re-checks at execution)
+- [x] Cross-workflow request + all five follow-ups verified live
+- [x] Synthetic answer-sheet generator (files and UI labelled SYNTHETIC)
+- [x] Re-evaluation supersedes earlier final marks (no double counting) — regression test added
 
 ## Phase 4 — Frontend
-- [ ] Vite + React + TS + Tailwind scaffold; design tokens
-- [ ] Layout: sidebar / chat / collapsible execution panel
-- [ ] SSE client; execution timeline from real events
-- [ ] Cards: table, exam preview, chart (Recharts), approval, download, plan
-- [ ] File upload; suggested prompts; demo mode banner; status labels
-- [ ] Sidebar pages: exams, analytics, plans, documents, settings (provider/mode)
+- [x] Vite + React + TS + Tailwind scaffold; design tokens
+- [x] Layout: sidebar / chat / collapsible execution panel
+- [x] SSE client; execution timeline from real events (skills, LLM steps, fallbacks, failed/skipped steps)
+- [x] Cards: table, stats, charts, exam paper, worksheets, evaluation, passages, slots, downloads,
+      approval cards with Approve / Reject (status re-read from DB; execution server.tool + duration shown)
+- [x] File upload (paperclip, chips, SYNTHETIC tag); suggestions for all workflows; demo-mode banner
+- [ ] Visual pass in a real browser + screenshots for README (Day 3)
+- [-] Separate sidebar pages (exams, analytics, plans, documents) — chat-first is enough for the demo
 
 ## Phase 5 — Quality + delivery
 - [ ] pytest: API (TestClient), MCP integration, e2e workflow (offline fake LLM, clearly labelled)

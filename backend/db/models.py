@@ -165,7 +165,7 @@ class Result(Base):
     exam_id: Mapped[str] = mapped_column(ForeignKey("examinations.id"))
     marks_obtained: Mapped[float | None] = mapped_column(Float)  # None when absent
     absent: Mapped[bool] = mapped_column(Boolean, default=False)
-    status: Mapped[str] = mapped_column(String(16), default="final")  # final / provisional
+    status: Mapped[str] = mapped_column(String(16), default="final")  # final / provisional / superseded
     batch_id: Mapped[str | None] = mapped_column(String(16))
     recorded_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -181,7 +181,7 @@ class QuestionScore(Base):
     auto_graded: Mapped[bool] = mapped_column(Boolean, default=True)
     feedback: Mapped[str | None] = mapped_column(Text)
     confidence: Mapped[float | None] = mapped_column(Float)
-    status: Mapped[str] = mapped_column(String(16), default="final")  # final / provisional / needs_review
+    status: Mapped[str] = mapped_column(String(16), default="final")  # final / provisional / needs_review / superseded
     batch_id: Mapped[str | None] = mapped_column(String(16), index=True)  # evaluation batch, if any
     rubric_scores: Mapped[list[dict] | None] = mapped_column(JSON)  # per-criterion marks (descriptive)
 

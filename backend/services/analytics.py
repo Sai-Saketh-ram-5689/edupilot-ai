@@ -189,7 +189,7 @@ def topic_performance(session: Session, exam: m.Examination, class_ids: list[str
                m.ExamQuestion.difficulty, m.QuestionScore.marks_awarded, m.QuestionScore.student_id)
         .join(m.QuestionScore, m.QuestionScore.question_id == m.ExamQuestion.id)
         .join(m.Student, m.Student.id == m.QuestionScore.student_id)
-        .where(m.ExamQuestion.exam_id == exam.id)
+        .where(m.ExamQuestion.exam_id == exam.id, m.QuestionScore.status == "final")  # never provisional
     )
     classes = normalise_class_ids(session, class_ids)
     if classes:

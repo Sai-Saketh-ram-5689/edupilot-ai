@@ -96,7 +96,7 @@ async def test_two_turn_conversation_uses_context():
     second = s2["context"]["selected_student_ids"]
     assert 0 < len(second) < len(first_selection) and set(second) <= set(first_selection)
     # the host expanded "@selected" into the real ID list before calling MCP
-    started = [e for e in ev2 if e["type"] == "tool_started"][0]
+    started = next(e for e in ev2 if e["type"] == "tool_started")
     assert "@selected" not in str(started["arguments"]) and started["arguments"]["student_ids"][0].startswith("S")
     # memory: the planner of turn 2 saw turn 1's transcript
     planner_prompt_turn2 = llm.seen[3]
