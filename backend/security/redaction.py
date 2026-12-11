@@ -33,3 +33,14 @@ def sanitise_arguments(value: Any, key: str | None = None) -> Any:
         value = redact_text(value)
         return value if len(value) <= MAX_STRING else value[:MAX_STRING] + "..."
     return value
+
+
+def mask_contact(contact: str) -> str:
+    """'+91 98765 43210' -> '+91 ******3210'; 'asha.rao@example.com' -> 'a***@example.com'."""
+    if not contact:
+        return ""
+    if "@" in contact:
+        user, _, domain = contact.partition("@")
+        return f"{user[:1]}***@{domain}"
+    digits = re.sub(r"\D", "", contact)
+    return f"******{digits[-4:]}" if len(digits) >= 4 else "******"

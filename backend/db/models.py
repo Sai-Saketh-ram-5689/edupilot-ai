@@ -105,6 +105,9 @@ class Examination(Base):
     duration_minutes: Mapped[int] = mapped_column(Integer, default=90)
     status: Mapped[str] = mapped_column(String(16), default="completed")  # draft/published/completed
     source: Mapped[str] = mapped_column(String(16), default="seed")  # seed / generated
+    spec: Mapped[dict | None] = mapped_column(JSON)  # generation blueprint (chapters, marks, difficulty mix)
+    parent_exam_id: Mapped[str | None] = mapped_column(String(32))  # previous version, if regenerated
+    version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     questions: Mapped[list[ExamQuestion]] = relationship(
@@ -163,6 +166,7 @@ class Result(Base):
     marks_obtained: Mapped[float | None] = mapped_column(Float)  # None when absent
     absent: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(16), default="final")  # final / provisional
+    batch_id: Mapped[str | None] = mapped_column(String(16))
     recorded_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -177,7 +181,9 @@ class QuestionScore(Base):
     auto_graded: Mapped[bool] = mapped_column(Boolean, default=True)
     feedback: Mapped[str | None] = mapped_column(Text)
     confidence: Mapped[float | None] = mapped_column(Float)
-    status: Mapped[str] = mapped_column(String(16), default="final")  # final / provisional
+    status: Mapped[str] = mapped_column(String(16), default="final")  # final / provisional / needs_review
+    batch_id: Mapped[str | None] = mapped_column(String(16), index=True)  # evaluation batch, if any
+    rubric_scores: Mapped[list[dict] | None] = mapped_column(JSON)  # per-criterion marks (descriptive)
 
 
 # ---------------------------------------------------------------- documents / RAG
@@ -187,9 +193,15 @@ class Document(Base):
     filename: Mapped[str] = mapped_column(String(256))
     stored_path: Mapped[str] = mapped_column(String(512))
     doc_type: Mapped[str] = mapped_column(String(16))  # pdf / csv / xlsx
+    purpose: Mapped[str] = mapped_column(String(16), default="content")  # content / submissions
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    synthetic: Mapped[bool] = mapped_column(Boolean, default=False)
     subject_id: Mapped[str | None] = mapped_column(String(8))
     status: Mapped[str] = mapped_column(String(16), default="uploaded")  # uploaded/indexed/failed
+    error: Mapped[str | None] = mapped_column(Text)
     page_count: Mapped[int | None] = mapped_column(Integer)
+    chunk_count: Mapped[int | None] = mapped_column(Integer)
+    title: Mapped[str | None] = mapped_column(String(256))
     uploaded_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -202,6 +214,34 @@ class DocumentChunk(Base):
     section: Mapped[str | None] = mapped_column(String(256))
     page: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
+
+
+class SubmissionBatch(Base):
+    """One uploaded (or synthetic) set of answer sheets for one exam."""
+
+    __tablename__ = "submission_batches"
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)  # "SUB-xxxx"
+    exam_id: Mapped[str] = mapped_column(ForeignKey("examinations.id"))
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"))
+    conversation_id: Mapped[str | None] = mapped_column(String(64))
+    synthetic: Mapped[bool] = mapped_column(Boolean, default=False)
+    student_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="loaded")  # loaded / graded / finalised
+    issues: Mapped[list[dict] | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class SubmissionAnswer(Base):
+    """Parsed answers from an uploaded submissions file (staging before evaluation)."""
+
+    __tablename__ = "submission_answers"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    batch_id: Mapped[str] = mapped_column(String(16), index=True)  # "SUB-xxxx"
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"))
+    exam_id: Mapped[str] = mapped_column(ForeignKey("examinations.id"))
+    student_id: Mapped[str] = mapped_column(ForeignKey("students.id"))
+    question_number: Mapped[int] = mapped_column(Integer)
+    answer_text: Mapped[str | None] = mapped_column(Text)
 
 
 # ---------------------------------------------------------------- scheduling
@@ -283,6 +323,7 @@ class NotificationOutbox(Base):
 class RevisionPlan(Base):
     __tablename__ = "revision_plans"
     id: Mapped[str] = mapped_column(String(16), primary_key=True)  # "PLN-xxxx"
+    batch_id: Mapped[str | None] = mapped_column(String(16))
     student_id: Mapped[str] = mapped_column(ForeignKey("students.id"))
     exam_id: Mapped[str | None] = mapped_column(ForeignKey("examinations.id"))
     days: Mapped[int] = mapped_column(Integer)
@@ -294,6 +335,8 @@ class RevisionPlan(Base):
 class Worksheet(Base):
     __tablename__ = "worksheets"
     id: Mapped[str] = mapped_column(String(16), primary_key=True)  # "WKS-xxxx"
+    batch_id: Mapped[str | None] = mapped_column(String(16), index=True)  # one generation run
+    conversation_id: Mapped[str | None] = mapped_column(String(64))
     student_id: Mapped[str] = mapped_column(ForeignKey("students.id"))
     exam_id: Mapped[str | None] = mapped_column(ForeignKey("examinations.id"))
     topics: Mapped[list[str]] = mapped_column(JSON)
@@ -335,6 +378,23 @@ class ChatMessage(Base):
     content: Mapped[str] = mapped_column(Text)
     run_id: Mapped[str | None] = mapped_column(String(64))
     attachments: Mapped[list[dict] | None] = mapped_column(JSON)  # rendered cards
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class RunUsage(Base):
+    """Measured LLM usage per chat run (for real cost reporting)."""
+
+    __tablename__ = "run_usage"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64))
+    conversation_id: Mapped[str | None] = mapped_column(String(64))
+    models: Mapped[list[str] | None] = mapped_column(JSON)
+    llm_calls: Mapped[int] = mapped_column(Integer)
+    input_tokens: Mapped[int] = mapped_column(Integer)
+    output_tokens: Mapped[int] = mapped_column(Integer)
+    estimated_cost_usd: Mapped[float] = mapped_column(Float)
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 

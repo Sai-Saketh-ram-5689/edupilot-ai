@@ -42,10 +42,24 @@ class ServerSpec:
 
 SERVER_REGISTRY: list[ServerSpec] = [
     ServerSpec("analytics", "backend.mcp_servers.analytics_server", "Academic Records & Analytics"),
+    ServerSpec("documents", "backend.mcp_servers.documents_server", "Documents & Learning Resources"),
+    ServerSpec("learning", "backend.mcp_servers.learning_server", "Personalised Learning"),
+    ServerSpec("coordination", "backend.mcp_servers.coordination_server", "Scheduling & Communication"),
+    ServerSpec("assessment", "backend.mcp_servers.assessment_server", "Assessment & Question Papers"),
+    ServerSpec("evaluation", "backend.mcp_servers.evaluation_server", "Answer Evaluation"),
 ]
 
 # Arguments the host fills in; they are removed from the schema the LLM sees.
 HOST_INJECTED_ARGS = {"conversation_id"}
+
+# Tools no LLM agent is ever given:
+#  * HOST_ONLY: run only by the REST approval endpoint after a human approved.
+#  * SKILL_ONLY: building blocks called by host-side skills (bounded pipelines), so the
+#    agent cannot skip the pipeline's retrieval/validation steps.
+HOST_ONLY_TOOLS = {"execute_approved_action"}
+SKILL_ONLY_TOOLS = {"create_worksheets", "create_paper_blueprint", "save_question_paper", "replace_question",
+                    "load_submissions", "grade_mcq_answers", "get_descriptive_answers", "record_rubric_scores",
+                    "summarise_evaluation", "create_synthetic_submissions"}
 
 
 # ------------------------------------------------------------------------- data types
@@ -102,6 +116,11 @@ class _Connection:
     server_version: str
     protocol_version: str
     tools: dict[str, DiscoveredTool] = field(default_factory=dict)
+
+
+def _clean_error(text: str, tool: str) -> str:
+    prefix = f"Error executing tool {tool}: "
+    return (text.removeprefix(prefix))[:800]
 
 
 # ------------------------------------------------------------------------- hub
@@ -162,9 +181,15 @@ class MCPHub:
         await self.close()
 
     # ---- discovery ----------------------------------------------------------------
-    def tools(self, servers: list[str] | None = None) -> list[DiscoveredTool]:
+    def tools(self, servers: list[str] | None = None, for_agents: bool = True) -> list[DiscoveredTool]:
+        """Tools on the given servers. `for_agents=True` hides host-only and skill-only tools."""
         names = servers or list(self._connections)
-        return [t for n in names if n in self._connections for t in self._connections[n].tools.values()]
+        hidden = HOST_ONLY_TOOLS | SKILL_ONLY_TOOLS if for_agents else set()
+        return [t for n in names if n in self._connections for t in self._connections[n].tools.values()
+                if t.name not in hidden]
+
+    def connected(self) -> set[str]:
+        return set(self._connections)
 
     def find_tool(self, name: str) -> DiscoveredTool | None:
         for conn in self._connections.values():
@@ -177,7 +202,10 @@ class MCPHub:
             "servers": [
                 {"name": c.spec.name, "title": c.spec.title, "status": "connected",
                  "protocol_version": c.protocol_version, "transport": "stdio",
-                 "tools": [{"name": t.name, "description": t.description.split("\n")[0]} for t in c.tools.values()]}
+                 "tools": [{"name": t.name, "description": t.description.split("\n")[0],
+                            "visibility": "host-only" if t.name in HOST_ONLY_TOOLS else
+                            "skill-only" if t.name in SKILL_ONLY_TOOLS else "agent"}
+                           for t in c.tools.values()]}
                 for c in self._connections.values()
             ] + [{"name": n, "status": "failed", "error": e, "tools": []} for n, e in self._failed.items()],
         }
@@ -212,7 +240,7 @@ class MCPHub:
                 result = ToolCallResult(server, tool, ok=not res.is_error,
                                         duration_ms=int((time.perf_counter() - started) * 1000),
                                         structured=structured, text=text,
-                                        error=text[:800] if res.is_error else None)
+                                        error=_clean_error(text, tool) if res.is_error else None)
             except TimeoutError:
                 result = ToolCallResult(server, tool, ok=False, duration_ms=timeout * 1000, structured=None,
                                         text="", error=f"Tool timed out after {timeout}s.")

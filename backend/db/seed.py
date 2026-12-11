@@ -102,7 +102,7 @@ class Generator:
         self.trend: dict[str, str] = {}  # stable / declining / improving
 
     # ------------------------------------------------------------------ structure
-    def build_structure(self, s) -> None:  # noqa: ANN001
+    def build_structure(self, s) -> None:
         for sid, name in SUBJECTS.items():
             s.add(m.Subject(id=sid, name=name))
         for tid, name, subj, _ in TEACHERS:
@@ -119,7 +119,7 @@ class Generator:
             s.add(m.Classroom(id=rid, name=name, capacity=cap, has_projector=proj))
         s.flush()
 
-    def build_students(self, s) -> None:  # noqa: ANN001
+    def build_students(self, s) -> None:
         all_topics = [t for topics in PHYSICS_CHAPTERS.values() for t in topics]
         n = 0
         used_names: set[str] = set()
@@ -164,7 +164,7 @@ class Generator:
         s.flush()
 
     # ------------------------------------------------------------------ assessments
-    def build_question_bank(self, s) -> None:  # noqa: ANN001
+    def build_question_bank(self, s) -> None:
         for q in PHYSICS_QUESTION_BANK:
             s.add(m.QuestionBankItem(subject_id="PHY", grade=10, **q))
         s.flush()
@@ -187,7 +187,7 @@ class Generator:
             latent += 6 * exam_idx
         return latent
 
-    def build_physics_exams(self, s) -> None:  # noqa: ANN001
+    def build_physics_exams(self, s) -> None:
         for idx, spec in enumerate(SEEDED_PHYSICS_EXAMS):
             exam = m.Examination(
                 id=spec["id"], title=spec["title"], subject_id="PHY", grade=10,
@@ -252,7 +252,7 @@ class Generator:
         assert sum(scores) == target, (sum(scores), target)
         return scores
 
-    def build_other_exams(self, s) -> None:  # noqa: ANN001
+    def build_other_exams(self, s) -> None:
         for subj in SUBJECTS:
             if subj == "PHY":
                 continue
@@ -268,7 +268,7 @@ class Generator:
         s.flush()
 
     # ------------------------------------------------------------------ scheduling
-    def build_timetable(self, s) -> None:  # noqa: ANN001
+    def build_timetable(self, s) -> None:
         teacher_of = {(cid, subj): tid for tid, _, subj, secs in TEACHERS for cid in secs}
         busy_teacher: set[tuple[str, int, int]] = set()
         busy_class: set[tuple[str, int, int]] = set()
@@ -292,7 +292,7 @@ class Generator:
                     break
         s.flush()
 
-    def build_calendar(self, s, anchor: date) -> None:  # noqa: ANN001
+    def build_calendar(self, s, anchor: date) -> None:
         """Dated events for the week starting `anchor` (next Monday)."""
         events = [
             ("Science department meeting", 2, time(15, 0), time(16, 0), "T01", "SEM-1", "meeting"),
@@ -312,9 +312,30 @@ def reset_database() -> None:
     engine = get_engine()
     m.Base.metadata.drop_all(engine)
     m.Base.metadata.create_all(engine)
+    settings = get_settings()
+    for folder in (settings.index_dir, settings.uploads_dir, settings.exports_dir):
+        for f in folder.glob("*"):
+            if f.is_file():
+                f.unlink()
 
 
-def seed(anchor: date | None = None) -> dict[str, int]:
+def seed_documents() -> list[str]:
+    """Register + index the synthetic textbook chapters as the school's content library."""
+    from backend.db.make_samples import SAMPLE_DIR, build_samples
+    from backend.services import documents as docs
+
+    chapter_files = sorted(SAMPLE_DIR.glob("class10_physics_ch*.pdf")) or [
+        p for p in build_samples() if "_ch" in p.name]
+    ids = []
+    with session_scope() as s:
+        for path in chapter_files:
+            doc, _ = docs.register_file(s, path, path.name, purpose="content", subject_id="PHY")
+            docs.ingest(s, doc.id)
+            ids.append(doc.id)
+    return ids
+
+
+def seed(anchor: date | None = None, with_documents: bool = True) -> dict[str, int]:
     gen = Generator()
     with session_scope() as s:
         gen.build_structure(s)
@@ -324,6 +345,8 @@ def seed(anchor: date | None = None) -> dict[str, int]:
         gen.build_other_exams(s)
         gen.build_timetable(s)
         gen.build_calendar(s, anchor or next_monday())
+    if with_documents:
+        seed_documents()
     with session_scope() as s:
         counts = {
             name: s.query(model).count()
@@ -333,6 +356,7 @@ def seed(anchor: date | None = None) -> dict[str, int]:
                 ("results", m.Result), ("question_scores", m.QuestionScore),
                 ("question_bank", m.QuestionBankItem), ("timetable_slots", m.TimetableSlot),
                 ("calendar_events", m.CalendarEvent), ("classrooms", m.Classroom),
+                ("documents", m.Document), ("document_chunks", m.DocumentChunk),
             ]
         }
     return counts

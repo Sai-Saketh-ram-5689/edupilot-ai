@@ -21,7 +21,7 @@ from typing import Any
 
 from backend.mcp_client.hub import HOST_INJECTED_ARGS, DiscoveredTool
 
-SELECTED_GROUP_TOKEN = "@selected"  # noqa: S105 - not a secret; a context reference
+SELECTED_GROUP_TOKEN = "@selected"
 MAX_LIST_ITEMS_FOR_LLM = 15
 
 
@@ -67,6 +67,16 @@ def to_llm_tool(tool: DiscoveredTool) -> dict[str, Any]:
     params["properties"] = props
     return {"type": "function",
             "function": {"name": tool.name, "description": tool.description, "parameters": params}}
+
+
+def skill_to_llm_tool(skill: Any) -> dict[str, Any]:
+    """Host-side skills are offered to the model exactly like MCP tools (same schema rules)."""
+    schema = skill.args_model.model_json_schema()
+    defs = schema.pop("$defs", {})
+    params = _simplify_schema(schema, defs)
+    params.setdefault("type", "object")
+    return {"type": "function",
+            "function": {"name": skill.name, "description": skill.description, "parameters": params}}
 
 
 def resolve_context_references(arguments: dict[str, Any], selected_ids: list[str]) -> tuple[dict[str, Any], bool]:

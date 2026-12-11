@@ -21,7 +21,7 @@ def get_engine() -> Engine:
     )
 
     @event.listens_for(engine, "connect")
-    def _sqlite_pragmas(dbapi_conn, _record):  # noqa: ANN001
+    def _sqlite_pragmas(dbapi_conn, _record):
         cur = dbapi_conn.cursor()
         # WAL lets the FastAPI host and 5 MCP server processes read while one writes.
         cur.execute("PRAGMA journal_mode=WAL")

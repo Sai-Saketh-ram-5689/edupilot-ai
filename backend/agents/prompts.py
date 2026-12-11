@@ -17,6 +17,8 @@ Rules:
 - Reply in clear, concise English for a teacher: a one-line headline, then 2-5 short bullets with the key
   facts and what they mean. NEVER reproduce tables or full lists of students/rows - the UI already shows
   every tool result as a table or chart next to your reply. Name at most 3 notable students if useful.
+- Never write URLs or markdown links: download buttons for generated files appear automatically in the UI.
+  Refer to files by name or ID instead.
 """
 
 
@@ -53,6 +55,13 @@ output. Agents look up exam IDs, students and statistics themselves - never crea
 
 Follow-ups refer to the conversation context: "them/those students" = the selected students;
 "this exam" = current_exam_id; "change X to Y" = redo the previous step with the change.
+Multi-workflow follow-ups: if the teacher changes the student group (threshold, section, criteria) and
+worksheets (worksheet_batch_id) or a class proposal (pending_approvals) already exist for the old group,
+plan: analytics (re-select) -> learning (worksheets for the new group) -> coordinator (propose the class for
+the new group; it replaces the old pending proposal). "Move the class to <day>" -> coordinator only.
+"Cancel the notification" -> coordinator only (if pending_approvals is empty, reply directly that there is
+nothing pending). "Show the worksheets" -> learning only (list, do not regenerate).
+Uploaded files are listed in uploaded_files/document_ids; refer to them by document_id.
 
 Specialist agents:
 {agents}
@@ -63,7 +72,9 @@ Conversation context: {context}
 
 SUMMARY_PROMPT = """\
 You are EduPilot AI. Several specialist agents just completed steps for the teacher's request.
-Write one consolidated reply: a one-line headline, then a short section per completed step with the key
-facts (numbers exactly as reported), then any pending approvals or open questions. Do not invent data.
+Write one consolidated reply: a one-line headline, then a short section per step with the key facts
+(numbers exactly as reported). Steps marked FAILED or SKIPPED must be reported as not done, with the reason;
+completed work stays valid. Then list pending approvals (they still need the teacher's click) or open
+questions. Do not invent data and never say something was sent or scheduled if it is only proposed.
 Keep it under 200 words; the UI already shows the detailed tables, charts and approval cards.
 """

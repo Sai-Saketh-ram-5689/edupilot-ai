@@ -83,7 +83,7 @@ def load_results(session: Session, exam: m.Examination, class_ids: list[str] | N
         select(m.Result.id, m.Result.student_id, m.Student.name, m.Student.class_id, m.Student.roll_no,
                m.Result.marks_obtained, m.Result.absent, m.Result.status)
         .join(m.Student, m.Student.id == m.Result.student_id)
-        .where(m.Result.exam_id == exam.id)
+        .where(m.Result.exam_id == exam.id, m.Result.status == "final")  # provisional marks never count
     )
     classes = normalise_class_ids(session, class_ids)
     if classes:
@@ -124,7 +124,7 @@ def class_statistics(session: Session, exam: m.Examination, class_ids: list[str]
         present = df[~df["absent"]]
         p = present["pct"]
         return {
-            "students": int(len(df)), "present": int(len(present)), "absent": int(df["absent"].sum()),
+            "students": len(df), "present": len(present), "absent": int(df["absent"].sum()),
             "average_pct": round(float(p.mean()), 1) if len(p) else None,
             "median_pct": round(float(p.median()), 1) if len(p) else None,
             "std_dev": round(float(p.std(ddof=0)), 1) if len(p) else None,
@@ -237,7 +237,7 @@ def compare_exams(session: Session, exam: m.Examination, baseline: m.Examination
         "exam": {"exam_id": exam.id, "title": exam.title, **_summary(cur[~cur["absent"]], "pct")},
         "baseline": {"exam_id": baseline.id, "title": baseline.title, **_summary(base[~base["absent"]], "pct")},
         "average_change_pct": round(float(both["change"].mean()), 1),
-        "students_compared": int(len(both)),
+        "students_compared": len(both),
     }
     by_class = []
     for cid, g in both.groupby("class_id"):
@@ -256,7 +256,7 @@ def compare_exams(session: Session, exam: m.Examination, baseline: m.Examination
         result["criteria"] = {"exam_id": exam.id, "baseline_exam_id": baseline.id,
                               "min_change_pct": min_change_pct, "direction": direction,
                               "class_ids": normalise_class_ids(session, class_ids)}
-        result["count"] = int(len(sel))
+        result["count"] = len(sel)
         result["students"] = [
             {"student_id": r.student_id, "name": r.name, "class_id": r.class_id,
              "baseline_pct": float(r.pct_base), "current_pct": float(r.pct), "change": float(r.change)}

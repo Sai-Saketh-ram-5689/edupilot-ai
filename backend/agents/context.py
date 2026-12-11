@@ -23,6 +23,12 @@ class AcademicContext(BaseModel):
     document_ids: list[str] = Field(default_factory=list)
     generated_artifact_ids: list[str] = Field(default_factory=list)
     pending_approval_ids: list[str] = Field(default_factory=list)
+    # refreshed from the database by the host at the start of every turn (never set by tools)
+    pending_approvals: list[dict[str, Any]] = Field(default_factory=list)
+    worksheet_batch_id: str | None = None
+    current_paper_id: str | None = None  # latest generated question paper
+    current_submission_batch_id: str | None = None  # latest evaluated answer-sheet batch
+    uploaded_files: list[dict[str, Any]] = Field(default_factory=list)
     active_workflow: str | None = None
 
     def for_prompt(self) -> str:
@@ -37,7 +43,8 @@ class AcademicContext(BaseModel):
 
 ALLOWED_UPDATE_KEYS = {
     "current_subject", "current_exam_id", "previous_exam_id", "selected_student_ids",
-    "selection_description", "selection_criteria", "current_class_ids",
+    "selection_description", "selection_criteria", "current_class_ids", "worksheet_batch_id",
+    "current_paper_id", "current_submission_batch_id",
 }
 APPEND_KEYS = {"document_ids", "generated_artifact_ids", "pending_approval_ids"}
 

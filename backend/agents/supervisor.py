@@ -24,8 +24,15 @@ from backend.agents.context import AcademicContext
 from backend.agents.llm import responding_model
 from backend.agents.prompts import PLANNER_PROMPT, SUMMARY_PROMPT
 from backend.agents.registry import PLANNED_CAPABILITIES, available_agents
-from backend.agents.specialist import RunRuntime, message_text, run_specialist
+from backend.agents.specialist import (
+    RunRuntime,
+    StepResult,
+    message_text,
+    run_specialist,
+)
 from backend.config import get_settings
+from backend.db.session import session_scope
+from backend.services import approvals as approvals_svc
 
 HISTORY_TURNS = 10
 
@@ -48,6 +55,25 @@ class SupervisorState(TypedDict, total=False):
     plan: dict[str, Any] | None
     step_index: int
     step_results: list[dict[str, Any]]
+    attachments: list[dict[str, Any]]  # files uploaded with this message (set by the API layer)
+
+
+def refresh_from_db(ctx: AcademicContext, conversation_id: str, attachments: list[dict[str, Any]] | None) -> None:
+    """Host-owned context: approvals can be decided in the UI between turns, so the source of
+    truth is the database, not what a tool said earlier."""
+    try:
+        with session_scope() as s:
+            pending = approvals_svc.open_for(s, conversation_id, None, ("pending",))
+            ctx.pending_approvals = [{"approval_id": a.id, "action_type": a.action_type, "title": a.title}
+                                     for a in pending]
+            ctx.pending_approval_ids = [a.id for a in pending]
+    except Exception:  # never block planning on this
+        pass
+    for f in attachments or []:
+        if f.get("document_id") and f["document_id"] not in ctx.document_ids:
+            ctx.document_ids.append(f["document_id"])
+        if f not in ctx.uploaded_files:
+            ctx.uploaded_files = [*ctx.uploaded_files[-4:], f]
 
 
 # --------------------------------------------------------------------------- nodes
@@ -55,6 +81,7 @@ async def plan_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dic
     rt = runtime.context
     settings = get_settings()
     ctx = AcademicContext(**(state.get("context") or {}))
+    refresh_from_db(ctx, rt.conversation_id, state.get("attachments"))
     agents = available_agents({s["name"] for s in rt.hub.status()["servers"] if s["status"] == "connected"})
     catalog = "\n".join(f"- {a.name}: {a.description}" for a in agents.values())
     missing = [c for name, c in PLANNED_CAPABILITIES.items() if name not in agents]
@@ -88,7 +115,8 @@ async def plan_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dic
     await rt.emit({"type": "plan_created", "intent": plan.intent,
                    "steps": [s.model_dump() for s in plan.steps]})
     await rt.emit({"type": "agent_finished", "agent": "supervisor", "ok": True})
-    return {"plan": plan.model_dump(), "step_index": 0, "step_results": []}
+    return {"plan": plan.model_dump(), "step_index": 0, "step_results": [], "context": ctx.model_dump(),
+            "attachments": []}
 
 
 async def execute_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dict[str, Any]:
@@ -102,10 +130,32 @@ async def execute_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
     user_request = message_text(state["messages"][-1]) if state.get("messages") else ""
 
     await rt.emit({"type": "step_started", "index": idx, "total": len(plan.steps), "agent": step.agent})
-    result = await run_specialist(agents[step.agent], step.instruction, user_request, ctx, rt)
+    try:
+        result = await run_specialist(agents[step.agent], step.instruction, user_request, ctx, rt)
+    except Exception as exc:  # e.g. the LLM provider is down: keep earlier steps, report this one honestly
+        from backend.app.chat_service import friendly_error
+
+        reason = friendly_error(exc)
+        await rt.emit({"type": "error", "agent": step.agent, "message": f"Step {idx + 1} ({step.agent}) failed: {reason}"})
+        result = StepResult(agent=step.agent, instruction=step.instruction, ok=False, tool_calls=[],
+                            answer=f"This step could not be completed: {reason}")
+    # A step whose every tool call failed did not achieve its goal.
+    failed = not result.ok or (result.tool_calls and not any(c.get("ok") for c in result.tool_calls))
     results = [*state.get("step_results", []),
-               {"agent": result.agent, "instruction": result.instruction, "answer": result.answer, "ok": result.ok}]
-    return {"context": ctx.model_dump(), "step_index": idx + 1, "step_results": results}
+               {"agent": result.agent, "instruction": result.instruction, "answer": result.answer,
+                "ok": not failed}]
+    await rt.emit({"type": "step_finished", "index": idx, "agent": step.agent, "ok": not failed})
+    next_index = idx + 1
+    if failed and next_index < len(plan.steps):
+        # Later steps depend on earlier ones: stop here, keep what is done, report the rest as skipped.
+        for j in range(next_index, len(plan.steps)):
+            skipped = plan.steps[j]
+            results.append({"agent": skipped.agent, "instruction": skipped.instruction, "ok": False,
+                            "skipped": True, "answer": "Skipped because an earlier step did not complete."})
+            await rt.emit({"type": "step_skipped", "index": j, "agent": skipped.agent,
+                           "reason": f"step {idx + 1} ({step.agent}) did not complete"})
+        next_index = len(plan.steps)
+    return {"context": ctx.model_dump(), "step_index": next_index, "step_results": results}
 
 
 async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dict[str, Any]:
@@ -118,12 +168,19 @@ async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
         text = results[0]["answer"]
     else:
         t0 = time.perf_counter()
-        body = "\n\n".join(f"Step {i + 1} ({r['agent']}): {r['answer']}" for i, r in enumerate(results))
-        ai = await rt.llm.ainvoke([SystemMessage(SUMMARY_PROMPT), HumanMessage(body)])
-        usage = rt.usage.record("supervisor.summary", ai.usage_metadata, int((time.perf_counter() - t0) * 1000),
-                                responding_model(ai))
-        await rt.emit({"type": "llm_call", "agent": "supervisor", "purpose": "summary", **usage})
-        text = message_text(ai).strip()
+        body = "\n\n".join(
+            f"Step {i + 1} ({r['agent']}, {'SKIPPED' if r.get('skipped') else 'completed' if r['ok'] else 'FAILED'}): "
+            f"{r['answer']}" for i, r in enumerate(results))
+        try:
+            ai = await rt.llm.ainvoke([SystemMessage(SUMMARY_PROMPT), HumanMessage(body)])
+            usage = rt.usage.record("supervisor.summary", ai.usage_metadata, int((time.perf_counter() - t0) * 1000),
+                                    responding_model(ai))
+            await rt.emit({"type": "llm_call", "agent": "supervisor", "purpose": "summary", **usage})
+            text = message_text(ai).strip()
+        except Exception:  # summary is cosmetic: fall back to the agents' own (factual) answers
+            text = "\n\n".join(f"**Step {i + 1} - {r['agent']}"
+                                f"{' (skipped)' if r.get('skipped') else '' if r['ok'] else ' (not completed)'}:** "
+                                f"{r['answer']}" for i, r in enumerate(results))
     return {"messages": [AIMessage(content=text or "Done.")]}
 
 
@@ -136,7 +193,7 @@ def _after_execute(state: SupervisorState) -> str:
     return "execute" if state.get("step_index", 0) < len((state.get("plan") or {}).get("steps", [])) else "respond"
 
 
-def build_graph(checkpointer: Any = None):  # noqa: ANN201
+def build_graph(checkpointer: Any = None):
     g = StateGraph(SupervisorState, context_schema=RunRuntime)
     g.add_node("plan", plan_node)
     g.add_node("execute", execute_node)

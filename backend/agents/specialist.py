@@ -9,32 +9,37 @@ Bounded by MAX_AGENT_ITERATIONS. Every LLM call and tool call emits a real event
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from pydantic import ValidationError
 
 from backend.agents.context import AcademicContext, apply_updates
-from backend.agents.llm import UsageTracker, responding_model
+from backend.agents.llm import responding_model
 from backend.agents.prompts import specialist_system_prompt
 from backend.agents.registry import AgentSpec
-from backend.agents.tool_adapter import check_id_lists, llm_view, resolve_context_references, to_llm_tool
+from backend.agents.runtime import RunRuntime
+from backend.agents.skills import SKILLS
+from backend.agents.skills.base import SkillContext, SkillError
+from backend.agents.tool_adapter import (
+    check_id_lists,
+    llm_view,
+    resolve_context_references,
+    skill_to_llm_tool,
+    to_llm_tool,
+)
 from backend.config import get_settings
-from backend.mcp_client.hub import CallContext, EventSink, MCPHub
+from backend.mcp_client.hub import CallContext, ToolCallResult
 from backend.security.redaction import sanitise_arguments
 
-
-@dataclass
-class RunRuntime:
-    """Per-request dependencies (never checkpointed)."""
-
-    hub: MCPHub
-    llm: Any  # ResilientChatModel (or any chat model exposing bind_tools/with_structured_output/ainvoke)
-    usage: UsageTracker
-    emit: EventSink
-    conversation_id: str
-    run_id: str
-    cards: list[dict[str, Any]] = field(default_factory=list)
+__all__ = ["RunRuntime", "StepResult", "message_text", "run_specialist"]
 
 
 @dataclass
@@ -64,11 +69,13 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
     settings = get_settings()
     tools = rt.hub.tools(list(spec.servers))
     allowed = {t.name: t for t in tools}
-    model = rt.llm.bind_tools([to_llm_tool(t) for t in tools])
+    connected = rt.hub.connected()
+    skills = {n: SKILLS[n] for n in spec.skills if n in SKILLS and set(SKILLS[n].servers) <= connected}
+    model = rt.llm.bind_tools([to_llm_tool(t) for t in tools] + [skill_to_llm_tool(sk) for sk in skills.values()])
 
     await rt.emit({"type": "agent_started", "agent": spec.name, "title": spec.title,
                    "instruction": instruction, "servers": list(spec.servers),
-                   "tools_available": sorted(allowed)})
+                   "tools_available": sorted(allowed), "skills_available": sorted(skills)})
 
     messages: list[BaseMessage] = [
         SystemMessage(specialist_system_prompt(spec.instructions, ctx.for_prompt())),
@@ -96,8 +103,9 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
         for tc in ai.tool_calls:
             name, raw_args = tc["name"], dict(tc.get("args") or {})
             tool = allowed.get(name)
-            if tool is None:  # model asked for a tool this agent is not allowed to use
-                content = f"TOOL ERROR: '{name}' is not available to the {spec.title}. Use one of: {sorted(allowed)}."
+            if tool is None and name not in skills:  # model asked for a tool this agent is not allowed to use
+                content = (f"TOOL ERROR: '{name}' is not available to the {spec.title}. "
+                           f"Use one of: {sorted(allowed) + sorted(skills)}.")
                 messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
                 calls.append({"tool": name, "ok": False})
                 continue
@@ -112,10 +120,19 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
                 content = "TOOL ERROR: '@selected' was used but no student group is selected yet."
                 messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
                 continue
-            result = await rt.hub.call(tool.server, name, args,
-                                       CallContext(conversation_id=rt.conversation_id, run_id=rt.run_id,
-                                                   agent=spec.name))
-            calls.append({"tool": name, "server": tool.server, "ok": result.ok, "duration_ms": result.duration_ms})
+            extra_cards: list[dict[str, Any]] = []
+            if tool is None:  # a host-side skill (bounded pipeline of MCP calls + LLM steps)
+                result, extra_cards = await _run_skill(name, args, spec, ctx, rt, skills)
+                server = "skill"
+            else:
+                result = await rt.hub.call(tool.server, name, args,
+                                           CallContext(conversation_id=rt.conversation_id, run_id=rt.run_id,
+                                                       agent=spec.name))
+                server = tool.server
+            for card in extra_cards:
+                rt.cards.append(card)
+                await rt.emit(card)
+            calls.append({"tool": name, "server": server, "ok": result.ok, "duration_ms": result.duration_ms})
             if result.ok and result.structured:
                 updates = dict(result.structured.get("context_updates") or {})
                 if used_selection and ctx.selection_description and "selection_description" in updates:
@@ -128,7 +145,7 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
                     await rt.emit({"type": "context_updated", "agent": spec.name, "changed": changed,
                                    "context": _context_preview(ctx)})
                 if result.structured.get("display"):
-                    card = {"type": "card", "agent": spec.name, "tool": name, "server": tool.server,
+                    card = {"type": "card", "agent": spec.name, "tool": name, "server": server,
                             "display": result.structured["display"], "summary": result.structured.get("summary"),
                             "data": result.structured.get("data", {})}
                     rt.cards.append(card)
@@ -142,6 +159,35 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
 
     await rt.emit({"type": "agent_finished", "agent": spec.name, "ok": ok, "tool_calls": len(calls)})
     return StepResult(agent=spec.name, instruction=instruction, answer=answer, tool_calls=calls, ok=ok)
+
+
+async def _run_skill(name: str, args: dict[str, Any], spec: AgentSpec, ctx: AcademicContext, rt: RunRuntime,
+                     skills: dict[str, Any]) -> tuple[ToolCallResult, list[dict[str, Any]]]:
+    skill = skills[name]
+    started = time.perf_counter()
+    await rt.emit({"type": "skill_started", "agent": spec.name, "skill": name, "arguments": sanitise_arguments(args),
+                   "servers": list(skill.servers)})
+    sc = SkillContext(rt=rt, ctx=ctx, agent=spec.name, skill=name)
+    structured, error = None, None
+    try:
+        parsed = skill.args_model.model_validate(args)
+        out = await skill.run(parsed, sc)
+        structured = out.structured()
+    except ValidationError as exc:
+        error = "Invalid arguments: " + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:4])
+    except SkillError as exc:
+        error = str(exc)
+    except Exception as exc:  # unexpected bug: report without internals
+        import logging
+
+        logging.getLogger("edupilot.skills").exception("skill %s failed", name)
+        error = f"The {name} step failed unexpectedly ({type(exc).__name__})."
+    ms = int((time.perf_counter() - started) * 1000)
+    result = ToolCallResult("skill", name, ok=error is None, duration_ms=ms, structured=structured,
+                            text="", error=error)
+    await rt.emit({"type": "skill_finished", "agent": spec.name, "skill": name, "status": "ok" if result.ok else "error",
+                   "duration_ms": ms, "summary": result.summary})
+    return result, sc.cards
 
 
 def _context_preview(ctx: AcademicContext) -> dict[str, Any]:

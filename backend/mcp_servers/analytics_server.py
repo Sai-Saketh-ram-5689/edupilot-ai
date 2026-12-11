@@ -12,7 +12,11 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
 from backend.db.session import session_scope
-from backend.mcp_servers.common import ToolOutput, configure_server_logging, domain_errors_as_tool_errors
+from backend.mcp_servers.common import (
+    ToolOutput,
+    configure_server_logging,
+    domain_errors_as_tool_errors,
+)
 from backend.services import analytics as svc
 
 log = configure_server_logging("analytics")

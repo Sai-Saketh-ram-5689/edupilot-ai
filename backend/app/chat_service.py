@@ -17,7 +17,12 @@ from typing import Any
 from langchain_core.messages import HumanMessage
 
 from backend.agents.context import AcademicContext
-from backend.agents.llm import LLMConfigurationError, UsageTracker, get_chat_model, model_name
+from backend.agents.llm import (
+    LLMConfigurationError,
+    UsageTracker,
+    get_chat_model,
+    model_name,
+)
 from backend.agents.specialist import RunRuntime
 from backend.db import models as m
 from backend.db.session import session_scope
@@ -47,18 +52,42 @@ def _save_message(conversation_id: str, role: str, content: str, run_id: str | N
             conv.title = conv.title  # touch -> updated_at
 
 
-def _friendly_error(exc: Exception) -> str:
+def friendly_error(exc: Exception) -> str:
     text = str(exc)
     if isinstance(exc, LLMConfigurationError):
         return text
     if "429" in text or "RESOURCE_EXHAUSTED" in text or "rate" in text.lower():
         return "The AI provider's rate limit was reached. Please wait a minute and try again."
+    if any(k in text for k in ("503", "504", "UNAVAILABLE", "DEADLINE", "high demand")):
+        return ("The AI provider is temporarily overloaded (the configured models returned 503/504 errors). "
+                "Please try again in a minute.")
     if "timed out" in text.lower() or isinstance(exc, TimeoutError):
         return "The AI provider took too long to respond. Please try again."
     return f"Something went wrong while processing the request ({type(exc).__name__})."
 
 
-async def stream_chat(graph: Any, hub: MCPHub, message: str, conversation_id: str) -> AsyncIterator[str]:
+def _save_usage(run_id: str, conversation_id: str, totals: dict[str, Any], duration_ms: int, status: str) -> None:
+    try:
+        with session_scope() as s:
+            s.add(m.RunUsage(run_id=run_id, conversation_id=conversation_id, models=totals.get("models_used"),
+                             llm_calls=totals.get("llm_calls", 0), input_tokens=totals.get("input_tokens", 0),
+                             output_tokens=totals.get("output_tokens", 0),
+                             estimated_cost_usd=totals.get("estimated_cost_usd_if_paid", 0.0),
+                             duration_ms=duration_ms, status=status))
+    except Exception:  # accounting must never break a chat run
+        log.warning("could not persist run usage", exc_info=True)
+
+
+def _with_attachments(message: str, attachments: list[dict[str, Any]]) -> str:
+    if not attachments:
+        return message
+    files = "; ".join(f"{a['document_id']} '{a['filename']}' ({a['purpose']}, {a['status']}"
+                      + (", SYNTHETIC" if a.get("synthetic") else "") + ")" for a in attachments)
+    return f"{message}\n\n[Attached files: {files}]"
+
+
+async def stream_chat(graph: Any, hub: MCPHub, message: str, conversation_id: str,
+                      attachments: list[dict[str, Any]] | None = None) -> AsyncIterator[str]:
     run_id = f"run-{uuid.uuid4().hex[:10]}"
     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     seq = 0
@@ -74,28 +103,37 @@ async def stream_chat(graph: Any, hub: MCPHub, message: str, conversation_id: st
         current_event_sink.set(sink)  # inside the task: contextvars are per-task
         lock = _conversation_locks.setdefault(conversation_id, asyncio.Lock())
         async with lock:
-            _save_message(conversation_id, "user", message, run_id)
-            await sink({"type": "run_started", "conversation_id": conversation_id, "message": message})
+            _save_message(conversation_id, "user", message, run_id,
+                          [{"type": "attachment", **a} for a in attachments] if attachments else None)
+            await sink({"type": "run_started", "conversation_id": conversation_id, "message": message,
+                        "attachments": attachments or []})
+            rt: RunRuntime | None = None
             try:
                 llm = get_chat_model()
                 rt = RunRuntime(hub=hub, llm=llm, usage=UsageTracker(model=model_name()), emit=sink,
                                 conversation_id=conversation_id, run_id=run_id)
-                config = {"configurable": {"thread_id": conversation_id}, "recursion_limit": 40}
-                state = await graph.ainvoke({"messages": [HumanMessage(content=message)]}, config, context=rt)
+                config = {"configurable": {"thread_id": conversation_id}, "recursion_limit": 60}
+                state = await graph.ainvoke(
+                    {"messages": [HumanMessage(content=_with_attachments(message, attachments or []))],
+                     "attachments": attachments or []}, config, context=rt)
                 answer = state["messages"][-1].content
                 ctx = AcademicContext(**(state.get("context") or {}))
                 await sink({"type": "message", "role": "assistant", "content": answer})
                 _save_message(conversation_id, "assistant", answer, run_id, rt.cards)
+                _save_usage(run_id, conversation_id, rt.usage.totals(), int((time.perf_counter() - started) * 1000), "ok")
                 await sink({"type": "run_finished", "status": "ok", "usage": rt.usage.totals(),
                             "context": {"selected_student_count": len(ctx.selected_student_ids),
                                         "current_exam_id": ctx.current_exam_id,
                                         "selection_description": ctx.selection_description}})
             except Exception as exc:  # report, never crash the stream
                 log.exception("chat run failed")
-                msg = _friendly_error(exc)
+                msg = friendly_error(exc)
                 await sink({"type": "error", "message": msg})
-                _save_message(conversation_id, "assistant", f"⚠️ {msg}", run_id)
-                await sink({"type": "run_finished", "status": "error"})
+                _save_message(conversation_id, "assistant", f"⚠️ {msg}", run_id, rt.cards if rt else None)
+                if rt:
+                    _save_usage(run_id, conversation_id, rt.usage.totals(),
+                                int((time.perf_counter() - started) * 1000), "error")
+                await sink({"type": "run_finished", "status": "error", "usage": rt.usage.totals() if rt else None})
             finally:
                 await queue.put(None)
 

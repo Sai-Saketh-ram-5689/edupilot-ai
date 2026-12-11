@@ -14,6 +14,7 @@ answered every call in ~1-3 s, so it is the primary and 3.5-flash-lite the fallb
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -101,6 +102,7 @@ def _build_one(settings: Settings, name: str) -> BaseChatModel:
 
 
 COOLDOWN_SECONDS = 60.0
+RETRY_PAUSE_SECONDS = 2.0
 # model name -> monotonic time until which it is skipped (process-wide circuit breaker)
 _cooldown_until: dict[str, float] = {}
 
@@ -129,21 +131,24 @@ class _FallbackRunnable:
 
         now = time.monotonic()
         healthy = [c for c in self.candidates if _cooldown_until.get(c[0], 0) <= now]
-        ordered = healthy or self.candidates  # all cooling down -> try everything anyway
-        last_exc: Exception | None = None
-        for i, (name, runnable) in enumerate(ordered):
+        # models in cooldown are not dropped, only moved to the end (last resort)
+        ordered = healthy + [c for c in self.candidates if c not in healthy]
+        sink = current_event_sink.get()
+        attempts = ordered + ordered[:1]  # every model once, then one retry of the first after a short pause
+        for i, (name, runnable) in enumerate(attempts):
+            if i == len(ordered):
+                await asyncio.sleep(RETRY_PAUSE_SECONDS)
             try:
                 return await runnable.ainvoke(messages, **kwargs)
             except Exception as exc:
-                if not _is_transient(exc) or i == len(ordered) - 1:
+                if not _is_transient(exc) or i == len(attempts) - 1:
                     raise
-                last_exc = exc
                 _cooldown_until[name] = time.monotonic() + COOLDOWN_SECONDS
-                sink = current_event_sink.get()
                 if sink:
-                    await sink({"type": "llm_fallback", "from_model": name, "to_model": ordered[i + 1][0],
-                                "reason": str(exc)[:120]})
-        raise last_exc or RuntimeError("No model available")
+                    await sink({"type": "llm_fallback", "from_model": name, "to_model": attempts[i + 1][0],
+                                "reason": str(exc)[:120],
+                                "retry_after_pause": i + 1 == len(ordered)})
+        raise RuntimeError("No model available")
 
 
 class ResilientChatModel:
