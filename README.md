@@ -73,6 +73,9 @@ Warning: this deletes every conversation, booking and generated file.
 ```powershell
 uv run pytest -q      # 51 tests; offline, uses a scripted model and a temporary database
 ```
+MCP check (no AI, read-only): `uv run python scripts/mcp_smoke.py` connects to all 6 MCP servers, lists the
+40 tools and calls tools on every server at the same time.
+
 Browser check: with the backend and UI running, `uv run python scripts/browser_check.py scripts/demo_plan.json out`
 plays the demo in Microsoft Edge (Playwright), saving screenshots and downloads to `out/`. It calls the
 free-tier model and changes the demo data, so reset the data afterwards.
