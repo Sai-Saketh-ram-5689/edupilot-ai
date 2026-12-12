@@ -321,6 +321,12 @@ everything. (Connects to your LLM Shield project, so mention it in the interview
   marks).
 - **Interview Q:** *Why not just tell the model "don't invent approvals"?* It was already told. A rule that must
   never be broken belongs in code that the model cannot skip.
+- **Boundary students (added after the dashboard run):** "below 40%" is strict, and the filter tool says so
+  ("2 students scored exactly 40% and are not included"). A summary still wrote "keeping 2 at the 40%
+  threshold". The specialist now records the tool's boundary count, and `fix_boundary_wording` rewrites the
+  known wrong phrasings ("keeping 2 at the 40% threshold" -> "leaving out 2 who scored exactly 40%") and adds
+  the tool's sentence if the reply does not mention them at all. The count always comes from the tool, never
+  from the model. Failure mode: a new phrasing the regex does not know; the prompt rule is the first defence.
 
 ## How to add a 6th workflow (interview drill)
 Example: **Attendance follow-up** ("Which students missed 3+ Physics classes this

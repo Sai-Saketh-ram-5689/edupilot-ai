@@ -52,6 +52,8 @@ class StepResult:
     ok: bool
     # fixed facts the host must show verbatim (the model may paraphrase tool errors)
     notices: list[str] = field(default_factory=list)
+    # students at exactly a "below X%" threshold, as the tool reported them: [{"threshold": 40.0, "count": 2}]
+    boundary: list[dict[str, float | int]] = field(default_factory=list)
 
 
 def message_text(msg: BaseMessage) -> str:
@@ -86,6 +88,7 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
     ]
     calls: list[dict[str, Any]] = []
     notices: list[str] = []
+    boundary: dict[float, int] = {}
     answer = ""
     ok = True
 
@@ -140,6 +143,10 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
             if not result.ok and NO_FINAL_MARKS in (result.error or "") and f"{NO_FINAL_MARKS}." not in notices:
                 notices.append(f"{NO_FINAL_MARKS}.")
             if result.ok and result.structured:
+                data = result.structured.get("data") or {}
+                limit = (data.get("criteria") or {}).get("max_pct_exclusive") if isinstance(data, dict) else None
+                if limit is not None and data.get("at_threshold_not_included"):
+                    boundary[float(limit)] = len(data["at_threshold_not_included"])
                 updates = dict(result.structured.get("context_updates") or {})
                 if used_selection and ctx.selection_description and "selection_description" in updates:
                     # narrowing an existing group: keep the lineage so "why this group?" stays explainable
@@ -165,7 +172,7 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
 
     await rt.emit({"type": "agent_finished", "agent": spec.name, "ok": ok, "tool_calls": len(calls)})
     return StepResult(agent=spec.name, instruction=instruction, answer=answer, tool_calls=calls, ok=ok,
-                      notices=notices)
+                      notices=notices, boundary=[{"threshold": t, "count": n} for t, n in boundary.items()])
 
 
 async def _run_skill(name: str, args: dict[str, Any], spec: AgentSpec, ctx: AcademicContext, rt: RunRuntime,

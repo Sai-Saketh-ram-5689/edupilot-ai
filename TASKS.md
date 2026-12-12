@@ -89,5 +89,11 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` cut/deferred
 - [x] Dashboard views (EduPilot_Dashboard.patch, 2026-12-12): Examinations, Student analytics, Learning plans,
   Generated documents, Settings. Read-only REST views (`/api/workspace`), not MCP tools; analytics shows
   "This exam has no finalised marks yet" for provisional-only exams. Browser-verified; tests/test_workspace.py
-- [ ] Open: for "suggest a remedial class time" the coordinator sometimes only lists free slots instead of
-  creating a proposal (model choice; seen in the 2026-12-12 browser run)
+- [x] "Suggest a remedial class time" for selected students now creates a proposal (approval card) instead
+  of only listing free slots (coordinator instructions; seen working in the 2026-12-12 full Edge run)
+- [x] Students at exactly the threshold: the reply guard rewrites "kept/included" wording from the tool's own
+  count (`supervisor.fix_boundary_wording`); unit + end-to-end tests
+- [x] Full rehearsal flow in Edge on an isolated demo database (2026-12-12): Create paper -> Grade in chat ->
+  provisional notice in Student analytics -> approve -> final stats -> Plan student support -> Learning plans /
+  Generated documents downloads -> approve class once (repeat = 409, one event) -> parent drafts queued_local
+  -> Settings -> back to Assistant. README / DEMO_SCRIPT updated for the sidebar

@@ -105,6 +105,21 @@ async def test_cross_workflow_analytics_learning_coordination(hub):
     assert {c["display"] for c in rt.cards} >= {"student_table", "worksheets", "approvals"}
 
 
+async def test_boundary_students_reach_the_reply_guard(hub):
+    """The filter tool's 'exactly 40%' students flow through the specialist to finalise_reply, which rewrites
+    the wording a real model used ("keeping 2 at the 40% threshold")."""
+    llm = ScriptedChatModel(script=[
+        plan([{"agent": "analytics", "instruction": "Select students below 40% in EXM-PHY10-MID."}]),
+        tool_call("filter_students", {"exam_id": "EXM-PHY10-MID", "below_pct": 40}),
+        answer("20 students scored below 40%, excluding 3 absent students and keeping 2 at the 40% threshold."),
+    ], seen=[])
+    graph = build_graph(checkpointer=InMemorySaver())
+    state, _, _ = await run_turn(graph, hub, llm, "Students below 40% in the mid-term", "t-boundary")
+    reply = str(state["messages"][-1].content)
+    assert "keeping" not in reply
+    assert "leaving out 2 who scored exactly 40%" in reply
+
+
 async def test_provider_outage_preserves_completed_steps(hub):
     llm = FailingScriptedModel(script=[
         plan([{"agent": "analytics", "instruction": "Select Physics students below 35%."},

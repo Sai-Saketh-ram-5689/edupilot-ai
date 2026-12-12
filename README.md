@@ -21,6 +21,20 @@ All five also chain together in one request, for example: *"Find students who sc
 personalised worksheets for them, and suggest a remedial class time based on teacher and classroom
 availability."*
 
+## The sidebar
+
+The **Assistant** is the chat. Five views sit next to it. They read the database through plain REST
+endpoints (`/api/workspace/...`, read-only; they are not MCP tools). Their buttons only fill in a chat
+request, so every action still runs through the agents, the MCP tools and the approval cards.
+
+| View | What it shows | Button |
+|---|---|---|
+| Examinations | Every exam with its marks and status | **Create paper**, **Grade in chat** (per exam) |
+| Student analytics | Class average, students below a threshold and weakest topics, from **final** marks only. An exam with provisional marks says "This exam has no finalised marks yet" | **Plan student support** (worksheets + remedial class for those students) |
+| Learning plans | Personalised worksheets, with PDF downloads | |
+| Generated documents | Papers, answer keys, worksheets, worksheet bundles and marks reports (newest 50) | |
+| Settings | The model and the live status of the 6 MCP servers; REAL / LOCAL / SIMULATED integrations | |
+
 ## What is real, local and simulated
 
 | Part | Status |
@@ -69,9 +83,19 @@ You need Python 3.12 with [uv](https://docs.astral.sh/uv/), Node.js LTS and a fr
 To return to clean demo data, stop the backend and run `uv run python -m backend.db.seed --reset` again.
 Warning: this deletes every conversation, booking and generated file.
 
+**A demo copy next to your own data.** `DATA_DIR` points the backend at another folder and `EDUPILOT_API`
+points the UI at another backend, so a fresh demo can run without touching `data/`:
+```powershell
+# terminal 1: fresh demo data in .\data-demo, backend on port 8001
+$env:DATA_DIR = "$PWD\data-demo"; uv run python -m backend.db.seed --reset
+$env:DATA_DIR = "$PWD\data-demo"; uv run uvicorn backend.app.main:app --port 8001
+# terminal 2: UI on http://localhost:5174 (--bypass-lock only if another UI already runs on 5173)
+cd frontend; $env:EDUPILOT_API = "http://127.0.0.1:8001"; npx vite --port 5174 --bypass-lock
+```
+
 ## Tests
 ```powershell
-uv run pytest -q      # 51 tests; offline, uses a scripted model and a temporary database
+uv run pytest -q      # 72 tests; offline, uses a scripted model and a temporary database
 ```
 MCP check (no AI, read-only): `uv run python scripts/mcp_smoke.py` connects to all 6 MCP servers, lists the
 40 tools and calls tools on every server at the same time.

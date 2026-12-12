@@ -163,7 +163,7 @@ async def execute_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
     failed = not result.ok or (result.tool_calls and not any(c.get("ok") for c in result.tool_calls))
     results = [*state.get("step_results", []),
                {"agent": result.agent, "instruction": result.instruction, "answer": result.answer,
-                "ok": not failed, "notices": result.notices}]
+                "ok": not failed, "notices": result.notices, "boundary": result.boundary}]
     await rt.emit({"type": "step_finished", "index": idx, "agent": step.agent, "ok": not failed})
     next_index = idx + 1
     if failed and next_index < len(plan.steps):
@@ -197,10 +197,46 @@ def pending_approvals(conversation_id: str) -> list[dict[str, str]]:
         return []
 
 
-def finalise_reply(text: str, notices: list[str], pending: list[dict[str, str]]) -> str:
+_KEEP_WORDS = r"keeping|kept|keep|including|included|include|retaining|retained|plus|along with|together with"
+_IS_KEPT = r"are|were|is|was|have been|has been"
+
+
+def _boundary_sentence(threshold: float, count: int) -> str:
+    many = count != 1
+    return (f"{count} student{'s' if many else ''} scored exactly {threshold:g}% and {'are' if many else 'is'} not "
+            f"included, because \"below {threshold:g}%\" means strictly less than {threshold:g}%.")
+
+
+def fix_boundary_wording(text: str, threshold: float, count: int) -> str:
+    """Students at exactly the threshold are never in a "below X%" group (the SQL/Pandas filter is strict).
+    Rewrite the phrasings where the model said they were kept, and make sure the fact is stated."""
+    pct = rf"{re.escape(f'{threshold:g}')}(?:\.0+)?\s*%(?:\s+(?:threshold|mark|cut-?off|boundary|line))?"
+    at = r"(?:at|on|scoring|who\s+scored|scored|with)\s+(?:exactly\s+)?(?:the\s+)?"
+    many = count != 1
+    # "... and keeping 2 at the 40% threshold" -> "... and leaving out 2 who scored exactly 40%"
+    text = re.sub(rf"(?i)\b(?:{_KEEP_WORDS})\s+(?:the\s+)?(?:\w+\s+){{0,3}}?{at}{pct}",
+                  f"leaving out {count} who scored exactly {threshold:g}%", text)
+    # "2 students at exactly 40% were also included" -> "2 students who scored exactly 40% are not included"
+    text = re.sub(rf"(?i)\b\w+\s+(?:students?\s+)?{at}{pct}\s+(?:{_IS_KEPT})\s+(?:also\s+)?"
+                  r"(?:included|kept|retained|counted|selected|added)",
+                  f"{count} student{'s' if many else ''} who scored exactly {threshold:g}% "
+                  f"{'are' if many else 'is'} not included", text)
+    if f"exactly {threshold:g}%" in text.lower():
+        return text
+    lines = text.split("\n")
+    for i, line in enumerate(lines):  # say it next to the "below X%" result, else at the end
+        if f"below {threshold:g}%" in line.lower():
+            lines[i] = f"{line.rstrip()} {_boundary_sentence(threshold, count)}"
+            return "\n".join(lines)
+    return f"{text.rstrip()}\n\n{_boundary_sentence(threshold, count)}".strip()
+
+
+def finalise_reply(text: str, notices: list[str], pending: list[dict[str, str]],
+                   boundary: list[dict[str, float | int]] | None = None) -> str:
     """Deterministic last pass over the model's reply.
 
     * Fixed notices (e.g. "This exam has no finalised marks yet.") lead the reply verbatim.
+    * Students at exactly a "below X%" threshold are described as not included (the tool's count).
     * Approval requests are shown only when a real pending approval exists: with none pending, lines that ask
       for an approval are dropped; lines naming an approval ID that is not pending are dropped too, unless they
       describe a decision already made (approved / executed / rejected / cancelled)."""
@@ -217,6 +253,8 @@ def finalise_reply(text: str, notices: list[str], pending: list[dict[str, str]])
                 continue
         kept.append(line)
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    for fact in boundary or []:
+        out = fix_boundary_wording(out, float(fact["threshold"]), int(fact["count"]))
     for notice in reversed(notices):
         first_line = out.split("\n", 1)[0].lower()
         if notice.lower().rstrip(".") not in first_line:
@@ -230,6 +268,7 @@ async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
     results = state.get("step_results", [])
     pending = pending_approvals(rt.conversation_id)
     notices = list(dict.fromkeys(n for r in results for n in r.get("notices", [])))
+    boundary = list({float(b["threshold"]): b for r in results for b in r.get("boundary", [])}.values())
     if plan.intent != "workflow":
         text = plan.reply or "Could you tell me a bit more about what you need?"
     elif len(results) == 1:
@@ -251,7 +290,7 @@ async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
             text = "\n\n".join(f"**Step {i + 1} - {r['agent']}"
                                 f"{' (skipped)' if r.get('skipped') else '' if r['ok'] else ' (not completed)'}:** "
                                 f"{r['answer']}" for i, r in enumerate(results))
-    text = finalise_reply(text or "", notices, pending)
+    text = finalise_reply(text or "", notices, pending, boundary)
     return {"messages": [AIMessage(content=text or "Done.")]}
 
 

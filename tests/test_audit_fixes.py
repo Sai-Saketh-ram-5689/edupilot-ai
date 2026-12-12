@@ -176,3 +176,30 @@ def test_teacher_change_updates_pending_average_and_final_report(tmp_path):
                                                ("A.C. supply", "B", "A.C. supply")])
 def test_mcq_option_labels_are_not_doubled(raw, letter, clean):
     assert learning.strip_option_label(raw, letter) == clean
+
+
+# 6. Students at exactly the threshold are described as not included (the filter is strict).
+BOUNDARY = [{"threshold": 40.0, "count": 2}]
+
+
+@pytest.mark.parametrize("reply, expected", [
+    # the wording seen in the browser run (2026-12-12)
+    (("Analytics: 20 students scored strictly below 40% in exam EXM-PHY10-MID, excluding 3 absent students "
+      "and keeping 2 at the 40% threshold."),
+     "excluding 3 absent students and leaving out 2 who scored exactly 40%."),
+    ("- 2 students at exactly 40% were also included in the group.",
+     "- 2 students who scored exactly 40% are not included in the group."),
+    ("Found 20 students below 40%.",
+     ('Found 20 students below 40%. 2 students scored exactly 40% and are not included, because "below 40%" '
+      "means strictly less than 40%.")),
+])
+def test_boundary_students_are_described_as_not_included(reply, expected):
+    out = finalise_reply(reply, [], [], BOUNDARY)
+    assert expected in out
+    assert "keeping" not in out and "also included" not in out
+
+
+def test_boundary_wording_left_alone_when_already_right():
+    right = "Found 20 students below 40%. 2 students scored exactly 40% and are not included."
+    assert finalise_reply(right, [], [], BOUNDARY) == right
+    assert finalise_reply("Found 20 students below 40%.", [], []) == "Found 20 students below 40%."
