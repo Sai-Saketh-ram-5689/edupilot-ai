@@ -149,7 +149,11 @@ def set_manual_score(
     """Teacher override: set the marks for one student's answer (e.g. after manual review)."""
     with session_scope() as s:
         res = svc.set_manual_score(s, batch_id, student_id, question_number, marks, feedback)
-    return ToolOutput(summary=f"Set {res['student_id']} Q{question_number} to {marks:g} marks (teacher).", data=res)
+    summary = (f"Set {res['student_id']} Q{question_number} to {marks:g} marks (teacher). Marks stay provisional; "
+               f"class average is now {res['average_percentage']}%.")
+    if res["refreshed_approvals"]:
+        summary += f" Updated the pending approval {', '.join(res['refreshed_approvals'])} to this average."
+    return ToolOutput(summary=summary, data=res)
 
 
 @mcp.tool()

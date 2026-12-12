@@ -41,23 +41,28 @@ def identify_learning_gaps(
     exam_id: ExamId = None,
     subject: Subject = "Physics",
     max_topics: Annotated[int, Field(ge=1, le=5, description="Weak topics to report per student.")] = 3,
+    conversation_id: str | None = None,
 ) -> ToolOutput:
     """Each student's weakest topics (from question-level marks), the questions they lost
     marks on, and their score history/trend across the subject's exams."""
     with session_scope() as s:
-        res = svc.learning_gaps(s, student_ids, exam_id, subject, max_topics)
+        res = svc.learning_gaps(s, student_ids, exam_id, subject, max_topics, conversation_id)
     common = ", ".join(f"{t['topic']} ({t['students']})" for t in res["common_weak_topics"][:4])
     summary = (f"Learning gaps for {len(res['students'])} students in {res['exam_id']}. "
                f"Most common weak topics: {common or 'none'}.")
     if res["no_data"]:
         summary += f" {len(res['no_data'])} student(s) had no question-level marks (absent/not evaluated)."
+    if res["reusable_batch_id"]:
+        summary += (f" Worksheets for exactly these students already exist in this conversation "
+                    f"(batch {res['reusable_batch_id']}) and the exam's final marks are unchanged since then.")
     table = [{"student_id": x["student_id"], "name": x["name"], "class_id": x["class_id"],
               "exam_percentage": x["exam_percentage"], "trend": x["trend"],
               "weak_topics": ", ".join(f"{t['topic']} ({t['percentage']}%)" for t in x["weak_topics"])}
              for x in res["students"]]
     return ToolOutput(summary=summary, display="table",
                       data={"exam_id": res["exam_id"], "students": table, "details": res["students"],
-                            "no_data": res["no_data"], "common_weak_topics": res["common_weak_topics"]},
+                            "no_data": res["no_data"], "common_weak_topics": res["common_weak_topics"],
+                            "reusable_batch_id": res["reusable_batch_id"]},
                       context_updates={"current_exam_id": res["exam_id"]})
 
 

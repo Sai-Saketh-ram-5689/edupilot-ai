@@ -297,7 +297,17 @@ def set_manual_score(session: Session, batch_id: str, student_id: str, question_
                                 feedback=f"Teacher-set mark. {feedback or ''}".strip(),
                                 rubric_scores=[{"grader": "teacher"}]))
     session.flush()
-    return {"batch_id": b.id, "student_id": sid, "question_number": question_number, "marks": marks}
+    # Keep the provisional totals and any pending 'Finalise marks' card in step with the teacher's change.
+    summary = summarise(session, b.id, export=False)
+    refreshed = []
+    for a in session.scalars(select(m.Approval).where(m.Approval.action_type == "finalise_marks",
+                                                      m.Approval.status == "pending")).all():
+        if (a.payload or {}).get("batch_id") == b.id:
+            a.payload = {**a.payload, "average_percentage": summary["average_percentage"]}  # new dict: JSON change tracked
+            refreshed.append(a.id)
+    session.flush()
+    return {"batch_id": b.id, "student_id": sid, "question_number": question_number, "marks": marks,
+            "average_percentage": summary["average_percentage"], "refreshed_approvals": refreshed}
 
 
 # ----------------------------------------------------------------------------- results
@@ -366,7 +376,8 @@ def export_report(session: Session, b: m.SubmissionBatch, exam: m.Examination, s
     with pd.ExcelWriter(path) as xw:
         pd.DataFrame([{"status": label, "synthetic_data": b.synthetic, "exam": exam.id, "batch": b.id,
                        "generated": datetime.now().isoformat(timespec="seconds"),
-                       "note": "AI-graded descriptive marks are provisional until the teacher approves."}]
+                       "note": ("Final marks: the teacher approved every mark in this report." if label == "FINAL" else
+                                "AI-graded descriptive marks are provisional until the teacher approves.")}]
                      ).to_excel(xw, sheet_name="About", index=False)
         pd.DataFrame(summary["students"]).to_excel(xw, sheet_name="Students", index=False)
         pd.DataFrame(summary["question_stats"]).to_excel(xw, sheet_name="Questions", index=False)
@@ -450,7 +461,9 @@ def execute_finalise(session: Session, approval_id: str) -> dict[str, Any]:
     exam = session.get(m.Examination, b.exam_id)
     if exam.source == "generated":
         exam.status = "evaluated"  # kept out of 'latest exam' defaults; analysable by explicit exam_id
-    report = export_report(session, b, exam, summarise(session, b.id, a.conversation_id, export=False), a.conversation_id)
+    final_summary = summarise(session, b.id, a.conversation_id, export=False)
+    a.payload = {**a.payload, "average_percentage": final_summary["average_percentage"]}
+    report = export_report(session, b, exam, final_summary, a.conversation_id)
     apr.mark_result(session, a, True, {"finalised_students": len(summary["students"]), "report": report,
                                        "superseded_results": len(old_results)})
     return {"approval": apr.describe(a), "already_executed": False}

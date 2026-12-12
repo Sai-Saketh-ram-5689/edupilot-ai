@@ -1,7 +1,7 @@
 import {
   Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
-import { BarChart3, ListChecks, Table2, TrendingDown, Users } from 'lucide-react'
+import { AlertTriangle, BarChart3, ListChecks, Table2, TrendingDown, Users } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { Card } from '../types'
 import { WORKFLOW_CARDS } from './WorkflowCards'
@@ -210,6 +210,22 @@ function ChartCard({ card }: { card: Card }) {
   )
 }
 
+function NoticeCard({ card }: { card: Card }) {
+  const d = card.data
+  const items: any[] = d.existing_classes ?? []
+  return (
+    <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+      <div className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} /> Warning</div>
+      <p className="mt-1">{d.message ?? card.summary}</p>
+      {items.length > 0 && (
+        <ul className="mt-2 list-disc pl-5">
+          {items.map((c) => <li key={c.event_id}>{c.title} - {c.when} ({c.event_id}): {c.students_already_booked} of these students</li>)}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 function GenericTable({ card }: { card: Card }) {
   const rows: any[] = Object.values(card.data ?? {}).find((v) => Array.isArray(v)) as any[] ?? []
   if (!rows.length || typeof rows[0] !== 'object') return null
@@ -235,6 +251,7 @@ export function ResultCard({ card }: { card: Card }) {
     case 'topic_chart': return <TopicCard card={card} />
     case 'comparison': return <ComparisonCard card={card} />
     case 'chart': return <ChartCard card={card} />
+    case 'notice': return <NoticeCard card={card} />
     default: return <GenericTable card={card} />
   }
 }

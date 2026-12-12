@@ -10,6 +10,7 @@ text), the structured AcademicContext, and the current plan. Runtime objects
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import date
 from typing import Annotated, Any, Literal, TypedDict
@@ -162,7 +163,7 @@ async def execute_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
     failed = not result.ok or (result.tool_calls and not any(c.get("ok") for c in result.tool_calls))
     results = [*state.get("step_results", []),
                {"agent": result.agent, "instruction": result.instruction, "answer": result.answer,
-                "ok": not failed}]
+                "ok": not failed, "notices": result.notices}]
     await rt.emit({"type": "step_finished", "index": idx, "agent": step.agent, "ok": not failed})
     next_index = idx + 1
     if failed and next_index < len(plan.steps):
@@ -177,10 +178,58 @@ async def execute_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
     return {"context": ctx.model_dump(), "step_index": next_index, "step_results": results}
 
 
+_APPROVAL_WORD = re.compile(r"(?i)\bapprov(e|al|als|ing)\b|\bAPR-[0-9A-F]{6}\b")
+_DECIDED_WORD = re.compile(r"(?i)\b(approved|executed|rejected|cancelled)\b")
+_APPROVAL_ID = re.compile(r"\bAPR-[0-9A-F]{6}\b")
+# words that identify what each kind of approval is about
+_ACTION_WORDS = {"finalise_marks": ("mark", "grade", "finalis", "finaliz"),
+                 "schedule_session": ("class", "session", "book", "schedul"),
+                 "send_notifications": ("notification", "message", "parent")}
+
+
+def pending_approvals(conversation_id: str) -> list[dict[str, str]]:
+    """The approvals that really wait for the teacher (the database is the truth, not the model)."""
+    try:
+        with session_scope() as s:
+            return [{"approval_id": a.id, "action_type": a.action_type, "title": a.title}
+                    for a in approvals_svc.open_for(s, conversation_id, None, ("pending",))]
+    except Exception:  # noqa: BLE001 - with no database answer, show no approval requests rather than fail the reply
+        return []
+
+
+def finalise_reply(text: str, notices: list[str], pending: list[dict[str, str]]) -> str:
+    """Deterministic last pass over the model's reply.
+
+    * Fixed notices (e.g. "This exam has no finalised marks yet.") lead the reply verbatim.
+    * Approval requests are shown only when a real pending approval exists: with none pending, lines that ask
+      for an approval are dropped; lines naming an approval ID that is not pending are dropped too, unless they
+      describe a decision already made (approved / executed / rejected / cancelled)."""
+    pending_ids = {a["approval_id"] for a in pending}
+    words = [w for a in pending for w in _ACTION_WORDS.get(a["action_type"], ())]
+    kept = []
+    for line in text.splitlines():
+        if _APPROVAL_WORD.search(line) and not _DECIDED_WORD.search(line):
+            ids = set(_APPROVAL_ID.findall(line))
+            heading = line.strip().endswith(":") and len(line.strip()) <= 40
+            names_real_one = (ids and ids <= pending_ids) or (not ids and (heading or any(
+                w in line.lower() for w in words)))
+            if not pending_ids or not names_real_one:
+                continue
+        kept.append(line)
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    for notice in reversed(notices):
+        first_line = out.split("\n", 1)[0].lower()
+        if notice.lower().rstrip(".") not in first_line:
+            out = f"{notice}\n\n{out}".strip()
+    return out
+
+
 async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> dict[str, Any]:
     rt = runtime.context
     plan = Plan(**state["plan"])
     results = state.get("step_results", [])
+    pending = pending_approvals(rt.conversation_id)
+    notices = list(dict.fromkeys(n for r in results for n in r.get("notices", [])))
     if plan.intent != "workflow":
         text = plan.reply or "Could you tell me a bit more about what you need?"
     elif len(results) == 1:
@@ -190,6 +239,8 @@ async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
         body = "\n\n".join(
             f"Step {i + 1} ({r['agent']}, {'SKIPPED' if r.get('skipped') else 'completed' if r['ok'] else 'FAILED'}): "
             f"{r['answer']}" for i, r in enumerate(results))
+        body += "\n\n[Host data - do not quote this line] Pending approvals (the ONLY approvals that exist): " + (
+            "; ".join(f"{a['approval_id']} ({a['action_type']}): {a['title']}" for a in pending) or "none")
         try:
             ai = await rt.llm.ainvoke([SystemMessage(SUMMARY_PROMPT), HumanMessage(body)])
             usage = rt.usage.record("supervisor.summary", ai.usage_metadata, int((time.perf_counter() - t0) * 1000),
@@ -200,6 +251,7 @@ async def respond_node(state: SupervisorState, runtime: Runtime[RunRuntime]) -> 
             text = "\n\n".join(f"**Step {i + 1} - {r['agent']}"
                                 f"{' (skipped)' if r.get('skipped') else '' if r['ok'] else ' (not completed)'}:** "
                                 f"{r['answer']}" for i, r in enumerate(results))
+    text = finalise_reply(text or "", notices, pending)
     return {"messages": [AIMessage(content=text or "Done.")]}
 
 

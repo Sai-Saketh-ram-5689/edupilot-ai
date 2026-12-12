@@ -9,6 +9,9 @@ from sqlalchemy.orm import Session
 
 from backend.db import models as m
 
+# Exact wording the chat shows when an exam only has provisional (not yet approved) marks.
+NO_FINAL_MARKS = "This exam has no finalised marks yet"
+
 
 class DomainError(Exception):
     """A business-rule error whose message is safe and useful to show the LLM/user.

@@ -151,7 +151,7 @@ function WorksheetsCard({ card }: { card: Card }) {
   const d = card.data
   const rows: any[] = d.worksheets ?? []
   return (
-    <Shell icon={<GraduationCap size={16} />} title={`${rows.length} personalised worksheets`} subtitle={`Batch ${d.batch_id}${d.exam_id ? ` - based on ${d.exam_id}` : ''}`}
+    <Shell icon={<GraduationCap size={16} />} title={`${rows.length} personalised worksheets`} subtitle={`Batch ${d.batch_id}${d.exam_id ? ` - based on ${d.exam_id}` : ''}${d.reused ? ' - reused: same exam, students and final marks' : ''}`}
       badge={d.bundle?.download_url && <DownloadLink href={d.bundle.download_url} label="All (PDF)" />}>
       <div className="max-h-72 overflow-auto scroll-thin">
         <table className="w-full text-sm">
@@ -286,6 +286,12 @@ function SlotsCard({ card }: { card: Card }) {
   const d = card.data
   return (
     <Shell icon={<CalendarClock size={16} />} title={`Free slots for ${d.teacher}`} subtitle={`${d.group_size} students - ${d.free_slot_count} free after-school slots`}>
+      {d.already_booked && (
+        <div className="mb-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          Warning: {d.already_booked.students.length} of these {d.group_size} students already have a booked remedial class
+          {' '}({d.already_booked.classes.map((c: any) => `${c.when}, ${c.event_id}`).join('; ')}).
+        </div>
+      )}
       <div className="space-y-1 text-xs">
         {(d.free_slots ?? []).map((s: any) => <div key={s.date + s.start} className="text-emerald-700">{s.day} {s.date} {s.start}-{s.end} in {s.classroom_id}</div>)}
         {(d.unavailable ?? []).slice(0, 6).map((s: any) => <div key={s.date + s.start} className="text-slate-500">{s.day} {s.date} {s.start}: {s.reasons}</div>)}

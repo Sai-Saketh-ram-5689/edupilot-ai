@@ -65,6 +65,11 @@ async def test_internal_tools_are_hidden_from_agents(hub):
 
 
 async def test_cross_workflow_analytics_learning_coordination(hub):
+    # Start from a calendar without remedial classes booked by earlier tests: an existing booking for these
+    # students correctly makes propose_remedial_session warn instead of proposing (tested in test_audit_fixes).
+    with session_scope() as s:
+        for e in s.scalars(select(m.CalendarEvent).where(m.CalendarEvent.event_type == "remedial")).all():
+            e.status = "cancelled"
     llm = ScriptedChatModel(script=[
         plan([{"agent": "analytics", "instruction": "Select Physics students below 40% in the latest exam."},
               {"agent": "learning", "instruction": "Generate worksheets for the selected students."},

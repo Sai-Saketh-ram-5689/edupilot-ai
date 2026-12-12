@@ -9,7 +9,7 @@ Bounded by MAX_AGENT_ITERATIONS. Every LLM call and tool call emits a real event
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.messages import (
@@ -38,6 +38,7 @@ from backend.agents.tool_adapter import (
 from backend.config import get_settings
 from backend.mcp_client.hub import CallContext, ToolCallResult
 from backend.security.redaction import sanitise_arguments
+from backend.services.common import NO_FINAL_MARKS
 
 __all__ = ["RunRuntime", "StepResult", "message_text", "run_specialist"]
 
@@ -49,6 +50,8 @@ class StepResult:
     answer: str
     tool_calls: list[dict[str, Any]]
     ok: bool
+    # fixed facts the host must show verbatim (the model may paraphrase tool errors)
+    notices: list[str] = field(default_factory=list)
 
 
 def message_text(msg: BaseMessage) -> str:
@@ -82,6 +85,7 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
         HumanMessage(f"Task: {instruction}\n\n(Teacher's original message: {user_request})"),
     ]
     calls: list[dict[str, Any]] = []
+    notices: list[str] = []
     answer = ""
     ok = True
 
@@ -133,6 +137,8 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
                 rt.cards.append(card)
                 await rt.emit(card)
             calls.append({"tool": name, "server": server, "ok": result.ok, "duration_ms": result.duration_ms})
+            if not result.ok and NO_FINAL_MARKS in (result.error or "") and f"{NO_FINAL_MARKS}." not in notices:
+                notices.append(f"{NO_FINAL_MARKS}.")
             if result.ok and result.structured:
                 updates = dict(result.structured.get("context_updates") or {})
                 if used_selection and ctx.selection_description and "selection_description" in updates:
@@ -158,7 +164,8 @@ async def run_specialist(spec: AgentSpec, instruction: str, user_request: str,
                   "Please rephrase or narrow the request.")
 
     await rt.emit({"type": "agent_finished", "agent": spec.name, "ok": ok, "tool_calls": len(calls)})
-    return StepResult(agent=spec.name, instruction=instruction, answer=answer, tool_calls=calls, ok=ok)
+    return StepResult(agent=spec.name, instruction=instruction, answer=answer, tool_calls=calls, ok=ok,
+                      notices=notices)
 
 
 async def _run_skill(name: str, args: dict[str, Any], spec: AgentSpec, ctx: AcademicContext, rt: RunRuntime,

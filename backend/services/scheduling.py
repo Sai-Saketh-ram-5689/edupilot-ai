@@ -253,6 +253,26 @@ def draft_notifications(session: Session, student_ids: list[str], info: dict[str
 
 
 # ----------------------------------------------------------------------------- proposals
+def existing_remedial_classes(session: Session, student_ids: list[str], subject: str | None) -> list[dict[str, Any]]:
+    """Booked (approved) upcoming remedial classes of this subject that already include any of these students."""
+    subj = normalise_subject(subject) or "PHY"
+    wanted = set(student_ids)
+    out = []
+    events = session.scalars(select(m.CalendarEvent).where(
+        m.CalendarEvent.event_type == "remedial", m.CalendarEvent.status == "scheduled",
+        m.CalendarEvent.event_date >= date.today()).order_by(m.CalendarEvent.event_date, m.CalendarEvent.start_time)).all()
+    for e in events:
+        appr = session.get(m.Approval, e.approval_id) if e.approval_id else None
+        if appr is not None and (appr.payload or {}).get("subject_id") not in (None, subj):
+            continue
+        overlap = sorted(wanted & set(e.student_ids or []))
+        if overlap:
+            out.append({"event_id": e.id, "title": e.title, "when": _fmt(e.event_date, e.start_time, e.end_time),
+                        "approval_id": e.approval_id, "students_already_booked": len(overlap),
+                        "student_ids": overlap})
+    return out
+
+
 def _session_payload(session: Session, student_ids: list[str], subj: str, on: date, start: time, duration: int,
                      teacher: m.Teacher, room_id: str, topics: list[str], exam_id: str | None,
                      selection: str | None) -> dict[str, Any]:

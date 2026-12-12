@@ -81,3 +81,10 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` cut/deferred
 - [x] README.md (Windows launch, REAL/LOCAL/SIMULATED table) and DEMO_SCRIPT.md (timed, ~7 min)
 - [ ] docs/API.md, INTERVIEW_PREP.md
 - [ ] Demo rehearsal (timed 5–8 min)
+- [x] Five-workflow audit fixes (2026-12-12, tests/test_audit_fixes.py, browser-verified):
+  "This exam has no finalised marks yet" for provisional-only exams; approvals mentioned only when one is really
+  pending; worksheets reused when exam, students and final marks are unchanged; warning (no proposal) when
+  students already have a booked remedial class; approval-card average follows teacher changes; final XLSX note;
+  "queued in the local outbox (SIMULATED)" wording; MCQ option labels in worksheets
+- [ ] Open: for "suggest a remedial class time" the coordinator sometimes only lists free slots instead of
+  creating a proposal (model choice; seen in the 2026-12-12 browser run)

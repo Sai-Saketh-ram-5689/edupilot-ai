@@ -9,6 +9,9 @@ factual template note is used instead.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from collections import Counter, defaultdict
 from datetime import date
 from typing import Any
@@ -18,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from backend.db import models as m
 from backend.services import artifacts
-from backend.services.analytics import resolve_exam
+from backend.services.analytics import require_final_marks, resolve_exam
 from backend.services.common import DomainError, new_id
 from backend.services.pdf import Block, build_pdf
 
@@ -50,12 +53,46 @@ def _trend(history: list[dict[str, Any]]) -> str:
     return "declining" if delta <= -10 else "improving" if delta >= 10 else "stable"
 
 
+def results_fingerprint(session: Session, exam_id: str) -> str:
+    """Hash of every final mark of an exam. Worksheets show each student's marks and the class averages,
+    so any change to the exam's final marks makes earlier worksheets out of date."""
+    scores = session.execute(
+        select(m.QuestionScore.student_id, m.QuestionScore.question_id, m.QuestionScore.marks_awarded)
+        .where(m.QuestionScore.exam_id == exam_id, m.QuestionScore.status == "final")
+        .order_by(m.QuestionScore.student_id, m.QuestionScore.question_id, m.QuestionScore.id)).all()
+    results = session.execute(
+        select(m.Result.student_id, m.Result.marks_obtained, m.Result.absent)
+        .where(m.Result.exam_id == exam_id, m.Result.status == "final")
+        .order_by(m.Result.student_id, m.Result.id)).all()
+    raw = json.dumps([[list(r) for r in scores], [list(r) for r in results]], default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def reusable_worksheet_batch(session: Session, conversation_id: str | None, exam_id: str,
+                             student_ids: list[str]) -> str | None:
+    """A worksheet batch in this conversation for the same exam, the same students and unchanged final marks."""
+    if not conversation_id or not student_ids:
+        return None
+    fingerprint = results_fingerprint(session, exam_id)
+    bundles = session.scalars(select(m.Artifact).where(m.Artifact.kind == "worksheet_bundle",
+                                                       m.Artifact.conversation_id == conversation_id)
+                              .order_by(m.Artifact.created_at.desc(), m.Artifact.id)).all()
+    for b in bundles:
+        meta = b.meta or {}
+        if (meta.get("exam_id") == exam_id and meta.get("students") == sorted(student_ids)
+                and meta.get("results_fingerprint") == fingerprint):
+            return meta.get("batch_id")
+    return None
+
+
 def learning_gaps(session: Session, student_ids: list[str], exam_id: str | None = None,
-                  subject: str | None = "Physics", max_topics: int = 3) -> dict[str, Any]:
+                  subject: str | None = "Physics", max_topics: int = 3,
+                  conversation_id: str | None = None) -> dict[str, Any]:
     """Per-student weak topics, lost-mark questions and history for one exam."""
     if not student_ids:
         raise DomainError("No students given. Select a student group first (e.g. students below 40%).")
     exam = resolve_exam(session, exam_id, subject)
+    require_final_marks(session, exam)
     students = {s.id: s for s in session.scalars(select(m.Student).where(m.Student.id.in_(student_ids))).all()}
     unknown = [s for s in student_ids if s not in students]
     if unknown:
@@ -118,6 +155,8 @@ def learning_gaps(session: Session, student_ids: list[str], exam_id: str | None 
     common = Counter(t["topic"] for s in out for t in s["weak_topics"]).most_common(6)
     return {"exam_id": exam.id, "exam_title": exam.title, "subject_id": exam.subject_id,
             "students": out, "no_data": no_data,
+            "reusable_batch_id": reusable_worksheet_batch(session, conversation_id, exam.id,
+                                                          [s["student_id"] for s in out]),
             "common_weak_topics": [{"topic": t, "students": n} for t, n in common]}
 
 
@@ -217,11 +256,20 @@ def create_worksheets(session: Session, student_ids: list[str], exam_id: str | N
     bundle_path = build_pdf(artifacts.export_path(f"{batch_id}_all_worksheets.pdf"), bundle[:-1],
                             footer=f"EduPilot worksheet bundle {batch_id} - {len(results)} students")
     bundle_art = artifacts.register(session, "worksheet_bundle", f"All worksheets ({len(results)} students)",
-                                    bundle_path, conversation_id, {"batch_id": batch_id})
+                                    bundle_path, conversation_id,
+                                    {"batch_id": batch_id, "exam_id": gaps["exam_id"],
+                                     "students": sorted(s["student_id"] for s in gaps["students"]),
+                                     "results_fingerprint": results_fingerprint(session, gaps["exam_id"])})
     session.flush()
     return {"batch_id": batch_id, "exam_id": gaps["exam_id"], "worksheets": results,
             "bundle": artifacts.describe(bundle_art), "skipped": gaps["no_data"],
             "common_weak_topics": gaps["common_weak_topics"]}
+
+
+def strip_option_label(option: str, letter: str) -> str:
+    """Bank options are stored as 'A. text'; the PDF adds its own '(A)' label, so drop the stored one
+    (only when it is this option's own letter, so text such as 'A.C. supply' under (B) is kept)."""
+    return re.sub(rf"^\s*\(?[{letter.upper()}{letter.lower()}][.)]\s+", "", option, count=1)
 
 
 def _worksheet_blocks(c: dict[str, Any], exam_label: str) -> list[Block]:
@@ -253,7 +301,7 @@ def _worksheet_blocks(c: dict[str, Any], exam_label: str) -> list[Block]:
     for i, q in enumerate(c["practice"], start=1):
         lines: list[tuple[str, str]] = [("p", f"Q{i}. [{q['topic']} - {q['difficulty']}, {q['marks']:g} marks] {q['text']}")]
         for label, opt in zip("ABCD", q.get("options") or [], strict=False):
-            lines.append(("small", f"    ({label}) {opt}"))
+            lines.append(("small", f"    ({label}) {strip_option_label(opt, label)}"))
         blocks.append(("keep", lines))
     if c["retry_questions"]:
         blocks.append(("h2", "Try again: questions you lost marks on"))
@@ -297,4 +345,4 @@ def list_worksheets(session: Session, conversation_id: str | None = None, batch_
     bundle = session.scalars(select(m.Artifact).where(m.Artifact.kind == "worksheet_bundle")
                              .order_by(m.Artifact.created_at.desc())).all()
     bundle_desc = next((artifacts.describe(b) for b in bundle if (b.meta or {}).get("batch_id") == rows[0].batch_id), None)
-    return {"batch_id": rows[0].batch_id, "worksheets": out, "bundle": bundle_desc}
+    return {"batch_id": rows[0].batch_id, "exam_id": rows[0].exam_id, "worksheets": out, "bundle": bundle_desc}

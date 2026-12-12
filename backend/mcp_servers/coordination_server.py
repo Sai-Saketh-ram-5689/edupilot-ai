@@ -50,6 +50,8 @@ def _approval_output(res: dict, verb: str) -> ToolOutput:
             skipped = notif["payload"].get("skipped") or []
             summary += f" {len(notif['payload']['drafts'])} parent messages drafted"
             summary += f"; {len(skipped)} student(s) have no parent contact." if skipped else "."
+            summary += (" Approving the messages only queues them in the local outbox (SIMULATED delivery: "
+                        "nothing is sent).")
         if res["superseded"]:
             summary += f" Superseded older pending proposals: {', '.join(res['superseded'])}."
     return ToolOutput(summary=summary, display="approvals", data=res,
@@ -104,10 +106,17 @@ def find_available_slots(
         lo, hi = svc.next_week()
         res = svc.find_slots(s, student_ids, subject, svc._d(date_from) if date_from else lo,
                              svc._d(date_to) if date_to else hi, duration_minutes, teacher, preferred_day)
+        booked = svc.existing_remedial_classes(s, student_ids, subject)
     top = "; ".join(f"{x['day']} {x['date']} {x['start']} ({x['classroom_id']})" for x in res["free_slots"][:3])
-    return ToolOutput(summary=f"{res['free_slot_count']} free slots for {res['teacher']} and {res['group_size']} "
-                              f"students. Earliest: {top or 'none'}. {len(res['unavailable'])} slots unavailable.",
-                      data=res, display="slots")
+    summary = (f"{res['free_slot_count']} free slots for {res['teacher']} and {res['group_size']} "
+               f"students. Earliest: {top or 'none'}. {len(res['unavailable'])} slots unavailable.")
+    if booked:
+        already = sorted({sid for b in booked for sid in b["student_ids"]})
+        res["already_booked"] = {"students": already, "classes": booked}
+        summary = (f"Warning: {len(already)} of these {res['group_size']} students already have a booked remedial class ("
+                   + "; ".join(f"{b['title']} on {b['when']}, {b['event_id']}" for b in booked)
+                   + "). Tell the teacher before suggesting another one. " + summary)
+    return ToolOutput(summary=summary, data=res, display="slots")
 
 
 @mcp.tool()
@@ -147,12 +156,31 @@ def propose_remedial_session(
     topics: Annotated[list[str] | None, Field(description="Focus topics for the class (ignored when the group has worksheets: their most common weak topics are used).")] = None,
     exam_id: Annotated[str | None, Field(description="Exam the class follows up on.")] = None,
     notify_parents: Annotated[bool, Field(description="Also draft individual parent notifications.")] = True,
+    allow_additional_class: Annotated[bool, Field(description=(
+        "Set true ONLY after the teacher has confirmed they want another class although some of these students "
+        "already have a booked remedial class."))] = False,
     conversation_id: str | None = None,
 ) -> ToolOutput:
     """Propose a remedial class (and personalised parent-notification drafts) for TEACHER APPROVAL.
     Validates conflicts first; on a conflict it returns the reasons and free alternatives instead.
+    If students already have a booked remedial class, it warns and proposes nothing (ask the teacher first).
     Nothing is scheduled or sent until the teacher approves in the UI."""
     with session_scope() as s:
+        booked = [] if allow_additional_class else svc.existing_remedial_classes(s, student_ids, subject)
+        if booked:
+            already = sorted({sid for b in booked for sid in b["student_ids"]})
+            classes = "; ".join(f"{b['title']} on {b['when']} ({b['event_id']}, {b['students_already_booked']} of "
+                                f"these students)" for b in booked)
+            return ToolOutput(
+                summary=(f"Warning - no new class proposed: {len(already)} of these {len(set(student_ids))} students "
+                         f"already have a booked remedial class: {classes}. Ask the teacher whether they want "
+                         "another class anyway; only if they confirm, call again with allow_additional_class=true."),
+                display="notice",
+                data={"warning": "students_already_booked", "existing_classes": booked,
+                      "students_already_booked": already, "proposed": False,
+                      "message": (f"{len(already)} of these {len(set(student_ids))} students already have a booked "
+                                  "remedial class, so no new class was proposed. Ask again (e.g. 'propose another "
+                                  "class anyway') if you want a second one.")})
         if date:
             on = svc._d(date)
             start = svc._t(start_time) if start_time else svc.CANDIDATE_STARTS.get(on.weekday(), [svc._t("15:00")])[0]

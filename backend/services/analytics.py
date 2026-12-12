@@ -10,11 +10,16 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.db import models as m
-from backend.services.common import DomainError, normalise_class_ids, normalise_subject
+from backend.services.common import (
+    NO_FINAL_MARKS,
+    DomainError,
+    normalise_class_ids,
+    normalise_subject,
+)
 
 DEFAULT_PASS_MARK = 33.0  # CBSE-style pass percentage
 
@@ -77,8 +82,28 @@ class ResultsFrame:
     duplicates_removed: int
 
 
+def require_final_marks(session: Session, exam: m.Examination) -> None:
+    """Analytics count only teacher-approved marks. If an exam has marks but none are final yet,
+    say so plainly instead of reporting an empty (and misleading) result such as "0 students below 40%"."""
+    if session.scalar(select(m.Result.id).where(m.Result.exam_id == exam.id, m.Result.status == "final").limit(1)):
+        return
+    provisional = session.scalar(select(func.count()).select_from(m.Result).where(
+        m.Result.exam_id == exam.id, m.Result.status == "provisional")) or 0
+    if not provisional:
+        return
+    pending = [a.id for a in session.scalars(select(m.Approval).where(
+        m.Approval.action_type == "finalise_marks", m.Approval.status == "pending")).all()
+        if (a.payload or {}).get("exam_id") == exam.id]
+    raise DomainError(
+        f"{NO_FINAL_MARKS}: the marks of {provisional} students for {exam.title} ({exam.id}) are provisional and "
+        "waiting for teacher approval" + (f" ({', '.join(pending)})" if pending else "") + ". Only final marks "
+        "are analysed, so no students were selected and nothing was calculated. Approve the 'Finalise marks' "
+        "card first.")
+
+
 def load_results(session: Session, exam: m.Examination, class_ids: list[str] | None = None,
                  student_ids: list[str] | None = None) -> ResultsFrame:
+    require_final_marks(session, exam)
     q = (
         select(m.Result.id, m.Result.student_id, m.Student.name, m.Student.class_id, m.Student.roll_no,
                m.Result.marks_obtained, m.Result.absent, m.Result.status)
@@ -184,6 +209,7 @@ def filter_students(session: Session, exam: m.Examination, max_pct: float | None
 def topic_performance(session: Session, exam: m.Examination, class_ids: list[str] | None = None,
                       student_ids: list[str] | None = None,
                       level: Literal["topic", "chapter"] = "topic") -> dict[str, Any]:
+    require_final_marks(session, exam)
     q = (
         select(m.ExamQuestion.chapter, m.ExamQuestion.topic, m.ExamQuestion.number, m.ExamQuestion.marks,
                m.ExamQuestion.difficulty, m.QuestionScore.marks_awarded, m.QuestionScore.student_id)

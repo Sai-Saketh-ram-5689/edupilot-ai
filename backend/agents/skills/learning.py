@@ -17,6 +17,9 @@ class GenerateWorksheetsArgs(BaseModel):
     exam_id: str | None = Field(default=None, description="Exam the worksheets follow up on; omit for the latest exam.")
     subject: str = Field(default="Physics", description="Subject name.")
     personal_notes: bool = Field(default=True, description="Add a short AI-written study note per student.")
+    regenerate: bool = Field(default=False, description=(
+        "Build new worksheets even if this conversation already has worksheets for the same exam, students and "
+        "unchanged marks. Only when the teacher explicitly asks to regenerate."))
 
 
 class _Note(BaseModel):
@@ -56,6 +59,21 @@ async def generate_worksheets(args: GenerateWorksheetsArgs, sc: SkillContext) ->
     students: list[dict[str, Any]] = gaps["details"]
     if not students:
         raise SkillError("None of these students have question-level marks for that exam.")
+
+    # 0) same exam, same students, unchanged final marks -> the existing worksheets are still correct
+    reuse = gaps.get("reusable_batch_id")
+    if reuse and not args.regenerate:
+        listed = await sc.call("learning", "list_worksheets", {"batch_id": reuse})
+        data = {**listed.structured["data"], "reused": True}
+        arts = [w["artifact_id"] for w in data["worksheets"] if w.get("artifact_id")]
+        if data.get("bundle"):
+            arts.append(data["bundle"]["artifact_id"])
+        return SkillResult(
+            summary=(f"Reused worksheet batch {reuse}: worksheets for these {len(data['worksheets'])} students already "
+                     "exist in this conversation, and the exam and its final marks are unchanged, so nothing was "
+                     "regenerated."),
+            data=data, display="worksheets",
+            context_updates={"worksheet_batch_id": reuse, "generated_artifact_ids": arts})
 
     # 1) textbook passages per weak topic (real retrieval over the indexed PDFs)
     topics = {t["topic"]: t["chapter"] for s in students for t in s["weak_topics"]}

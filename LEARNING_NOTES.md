@@ -300,6 +300,28 @@ everything. (Connects to your LLM Shield project, so mention it in the interview
 
 ---
 
+## 28. Deterministic guards around model-written replies (audit fixes, 2026-12-12)
+- **What:** the host checks the final reply against facts before showing it. A fixed notice from a tool
+  ("This exam has no finalised marks yet.") is put first verbatim. Lines that ask for an approval are removed
+  unless a matching approval is really pending in the database (`supervisor.finalise_reply`).
+- **Why:** the audit found two confident mistakes. Before the marks were approved, "below 40%?" got the answer
+  "all students scored 40% or higher": the tool honestly returned 0 rows, and the model turned "no data" into a
+  claim. A summary also invented an "approval for the remediation study plan". Prompt rules reduce such
+  mistakes; only code removes them.
+- **Where the fix lives:** at the source first. `analytics.require_final_marks` raises a clear error instead of
+  returning an empty table. The reply guard is the second line of defence.
+- **Reuse instead of regenerate:** worksheets store a SHA-256 *fingerprint* of the exam's final marks in the
+  bundle's metadata. Same exam + same students + same fingerprint means the old worksheets are still correct,
+  so they are returned, and no LLM call or new PDFs are made. Any changed mark changes the hash.
+- **Warn, don't silently book twice:** before proposing a class (and when suggesting slots), existing booked
+  remedial classes for the same students are reported. The tool proposes nothing until the teacher confirms
+  (`allow_additional_class=true`).
+- **Failure modes:** the line filter is keyword-based, so an unusual phrasing can slip through or a valid line
+  can be dropped. It keeps a line that names a real pending approval ID or what it is for (class / messages /
+  marks).
+- **Interview Q:** *Why not just tell the model "don't invent approvals"?* It was already told. A rule that must
+  never be broken belongs in code that the model cannot skip.
+
 ## How to add a 6th workflow (interview drill)
 Example: **Attendance follow-up** ("Which students missed 3+ Physics classes this
 month? Draft messages to their parents.")
