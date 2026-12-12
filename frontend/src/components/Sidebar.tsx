@@ -1,3 +1,4 @@
+import type { WorkspaceView } from './Workspace'
 import { BarChart3, FileText, GraduationCap, MessageSquare, NotebookPen, Plus, Settings, ClipboardList } from 'lucide-react'
 import type { Conversation, SystemStatus } from '../types'
 
@@ -7,14 +8,16 @@ const NAV = [
   { icon: NotebookPen, label: 'Learning plans' },
   { icon: FileText, label: 'Generated documents' },
   { icon: Settings, label: 'Settings' },
-]
+] as const
 
-export function Sidebar({ conversations, activeId, onSelect, onNew, status }: {
+export function Sidebar({ conversations, activeId, onSelect, onNew, status, view, onNavigate }: {
   conversations: Conversation[]; activeId: string | null; onSelect: (id: string) => void; onNew: () => void; status: SystemStatus | null
+  view: WorkspaceView; onNavigate: (view: WorkspaceView) => void
 }) {
   const connected = status?.mcp.servers.filter((s) => s.status === 'connected') ?? []
   const toolCount = connected.reduce((n, s) => n + s.tools.length, 0)
   const offline = status?.llm.provider === 'ollama'
+  const navClass = (label: WorkspaceView) => `flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm ${view === label ? 'bg-white/15 text-white' : 'text-slate-300 hover:bg-white/10'}`
   return (
     <aside className="flex h-full w-64 shrink-0 flex-col bg-brand-900 text-slate-200">
       <div className="flex items-center gap-2.5 px-5 py-5">
@@ -39,12 +42,12 @@ export function Sidebar({ conversations, activeId, onSelect, onNew, status }: {
         ))}
         {conversations.length === 0 && <div className="px-3 py-2 text-xs text-slate-500">No conversations yet.</div>}
       </div>
-      <nav className="border-t border-white/10 px-2 py-2">
+      <nav className="border-t border-white/10 px-3 py-3">
+        <button onClick={() => onNavigate('Assistant')} aria-current={view === 'Assistant' ? 'page' : undefined}
+          className={navClass('Assistant')}><MessageSquare size={16} /> Assistant</button>
         {NAV.map(({ icon: Icon, label }) => (
-          <div key={label} className="flex cursor-default items-center gap-2.5 rounded-md px-3 py-1.5 text-sm text-slate-500" title="Not built yet - everything works through the chat">
-            <Icon size={15} /> {label}
-            <span className="ml-auto rounded bg-white/5 px-1.5 text-[10px] uppercase tracking-wide text-slate-500">soon</span>
-          </div>
+          <button key={label} onClick={() => onNavigate(label)} aria-current={view === label ? 'page' : undefined}
+            className={navClass(label)}><Icon size={16} /> {label}</button>
         ))}
       </nav>
       <div className="border-t border-white/10 px-5 py-3 text-[11px] leading-relaxed text-slate-400">

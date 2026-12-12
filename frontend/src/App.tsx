@@ -6,6 +6,7 @@ import { getConversation, getSystemStatus, listConversations, streamChat, upload
 import { ResultCard } from './components/Cards'
 import { ApprovalRefresh } from './components/WorkflowCards'
 import { ExecutionPanel } from './components/ExecutionPanel'
+import { Workspace, type WorkspaceView } from './components/Workspace'
 import { Sidebar } from './components/Sidebar'
 import type { Attachment, Card, ChatMessage, Conversation, ExecEvent, SystemStatus } from './types'
 
@@ -18,6 +19,8 @@ const SUGGESTIONS = [
   'Find students whose Physics performance declined by 15% or more.',
 ]
 
+const ACTION_LABELS = ['Plan remedial support', 'Create a question paper', 'Grade sample submissions', 'Compare sections', 'Ask about a textbook', 'Find falling scores']
+
 const ACCEPT = '.pdf,.csv,.xlsx'
 
 export default function App() {
@@ -27,7 +30,8 @@ export default function App() {
   const [events, setEvents] = useState<ExecEvent[]>([])
   const [input, setInput] = useState('')
   const [running, setRunning] = useState(false)
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [view, setView] = useState<WorkspaceView>('Assistant')
   const [status, setStatus] = useState<SystemStatus | null>(null)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [uploading, setUploading] = useState(false)
@@ -44,6 +48,8 @@ export default function App() {
   const send = async (text: string) => {
     const message = text.trim()
     if (!message || running || uploading) return
+    setPanelOpen(true)
+    setView('Assistant')
     const files = attachments
     setInput('')
     setAttachments([])
@@ -103,9 +109,11 @@ export default function App() {
 
   return (
     <div className="flex h-full">
-      <Sidebar conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} status={status} />
+      <Sidebar conversations={conversations} activeId={conversationId} onSelect={(id) => { setView('Assistant'); void openConversation(id) }} onNew={() => { setView('Assistant'); newConversation() }} status={status} view={view} onNavigate={setView} />
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      {view !== 'Assistant' && <Workspace key={view} view={view} status={status}
+        onCompose={(prompt) => { setInput(prompt); setView('Assistant') }} />}
+      <main className={view === 'Assistant' ? "flex min-w-0 flex-1 flex-col" : "hidden"}>
         <header className="flex items-center justify-between border-b border-slate-200 bg-white/70 px-6 py-3 backdrop-blur">
           <div>
             <div className="text-sm font-semibold text-slate-800">Academic assistant</div>
@@ -125,16 +133,17 @@ export default function App() {
         </header>
 
         <div ref={scrollRef} className="flex-1 overflow-y-auto scroll-thin">
-          <div className="mx-auto max-w-3xl px-6 py-6">
+          <div className="mx-auto max-w-3xl px-6 py-8">
             {messages.length === 0 && (
-              <div className="mt-10 text-center">
+              <div className="mt-6 rounded-3xl border border-brand-100 bg-gradient-to-b from-brand-50 to-white p-6 text-center shadow-sm sm:p-9">
                 <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-brand-100 text-brand-700"><Sparkles size={22} /></div>
-                <h1 className="mt-4 text-2xl font-semibold text-slate-800">What would you like to do today?</h1>
+                <h1 className="mt-4 text-2xl font-semibold text-slate-800">What are you working on today?</h1>
                 <p className="mt-2 text-sm text-slate-500">Analyse results, find students who need help, and plan follow-up actions.</p>
                 <div className="mt-8 grid gap-2 sm:grid-cols-2">
-                  {SUGGESTIONS.map((s) => (
+                  {SUGGESTIONS.map((s, index) => (
                     <button key={s} onClick={() => send(s)} className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-left text-sm text-slate-700 shadow-sm hover:border-brand-500 hover:shadow">
-                      {s}
+                      <span className="block font-semibold text-brand-900">{ACTION_LABELS[index]}</span>
+                      <span className="mt-1 block text-xs leading-relaxed text-slate-600">{s}</span>
                     </button>
                   ))}
                 </div>
@@ -172,7 +181,7 @@ export default function App() {
         </div>
       </main>
 
-      {panelOpen && <ExecutionPanel events={events} running={running} onCollapse={() => setPanelOpen(false)} />}
+      {view === 'Assistant' && panelOpen && <ExecutionPanel events={events} running={running} onCollapse={() => setPanelOpen(false)} />}
     </div>
   )
 }

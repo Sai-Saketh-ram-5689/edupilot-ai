@@ -24,6 +24,7 @@ from backend.agents.llm import provider_label
 from backend.agents.registry import available_agents
 from backend.agents.supervisor import build_graph
 from backend.app.chat_service import ensure_conversation, stream_chat
+from backend.app.workspace import router as workspace_router
 from backend.config import get_settings
 from backend.db import models as m
 from backend.db.seed import ensure_seeded
@@ -56,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="EduPilot AI", version="0.1.0", lifespan=lifespan,
               description="Agentic academic-operations assistant (LangGraph + MCP).")
+app.include_router(workspace_router)
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_methods=["*"],
                    allow_headers=["*"])
 
