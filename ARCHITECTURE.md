@@ -1,6 +1,6 @@
 # EduPilot AI — Architecture
 
-Status: **proposed** (pending review). Diagrams are Mermaid.
+Status: **implemented** as described below; items marked *planned* are not built yet. Diagrams are Mermaid.
 
 ## 1. System overview
 
@@ -53,24 +53,25 @@ validated domain operations. That is the seam where ONESAZ's real APIs would plu
 ## 2. Repository layout
 
 ```
-edtech_app/
+edupilot-ai/
 ├── pyproject.toml / uv.lock / .python-version / .env.example
 ├── backend/
 │   ├── config.py              # pydantic-settings, single source of config
-│   ├── app/                   # FastAPI: main.py (lifespan), routes/, sse.py
-│   ├── agents/                # state.py, supervisor.py, specialists.py, prompts/, llm.py
-│   ├── mcp_client/            # hub.py (sessions, discovery, call, logs), adapter.py, inspect.py
+│   ├── app/                   # FastAPI: main.py (lifespan, routes), chat_service.py, workspace.py (read-only views)
+│   ├── agents/                # supervisor.py, specialist.py, registry.py, runtime.py, context.py, prompts.py, llm.py, skills/
+│   ├── mcp_client/            # hub.py (sessions, discovery, calls, events), inspect.py
 │   ├── mcp_servers/           # documents_, assessment_, evaluation_, analytics_, learning_, coordination_server.py
-│   ├── services/              # pure domain logic used by servers: analytics, rag, pdf, scheduling, grading
-│   ├── db/                    # models.py (SQLAlchemy), session.py, seed.py
-│   └── security/              # validation, redaction, upload checks
+│   ├── services/              # pure domain logic used by servers: analytics, evaluation, scheduling, approvals, pdf, documents
+│   ├── db/                    # models.py (SQLAlchemy), session.py, seed.py, curriculum.py, textbook.py
+│   └── security/              # redaction.py
 ├── frontend/                  # Vite React TS app
 ├── data/                      # (gitignored) school.db, uploads/, exports/, index/
-├── sample_data/               # synthetic Physics chapter PDFs, sample submission CSVs (committed)
-├── tests/                     # unit, MCP integration, API, e2e
-├── evals/                     # prompts.yaml (≥50), run_eval.py, results/
-└── docs/                      # API.md, DEMO_SCRIPT.md, INTERVIEW_PREP.md
+├── sample_data/               # synthetic Physics chapter PDFs (committed)
+├── scripts/                   # mcp_smoke.py, browser_check.py, demo_plan.json
+└── tests/                     # offline pytest suite: services, API, MCP integration, orchestration
 ```
+
+*Planned:* `evals/` (≥50 prompts measuring routing, tool calls, completion, latency, cost) and `docs/API.md`.
 
 `services/` holds the logic and `mcp_servers/` are thin protocol wrappers around it,
 so the logic can be unit-tested without MCP.
@@ -122,31 +123,26 @@ for at most 2 repair attempts.
 
 ```mermaid
 flowchart TD
-    START((user msg)) --> load[load_context<br/>conversation state]
-    load --> plan[supervisor_plan<br/>structured output: Plan]
-    plan -->|needs clarification| ask[ask_user]
-    plan -->|out of scope / chit-chat| reply[direct_reply]
-    plan -->|steps| exec[execute_step]
-    exec --> agent{route to agent}
-    agent --> A1[assessment] & A2[evaluation] & A3[analytics] & A4[learning] & A5[coordinator]
-    A1 & A2 & A3 & A4 & A5 --> merge[update_context<br/>deterministic reducer]
-    merge -->|more steps| exec
-    merge -->|done| summ[summarise + artefacts]
-    ask --> END((stream to UI))
-    reply --> END
-    summ --> END
+    START((teacher message)) --> plan[plan<br/>structured output: Plan]
+    plan -->|intent = workflow and steps| exec[execute<br/>run the next step's specialist agent or skill]
+    plan -->|clarify / direct / unavailable / out_of_scope| respond
+    exec -->|more steps| exec
+    exec -->|plan finished| respond[respond<br/>summary + pending approvals]
+    respond --> END((stream to UI))
 ```
 
-```python
-class Plan(BaseModel):
-    intent: Literal["workflow", "clarify", "out_of_scope", "smalltalk"]
-    steps: list[PlanStep]            # ≤ 6
-    clarification_question: str | None
+This is the graph built in `backend/agents/supervisor.py::build_graph`. After each step a deterministic reducer
+merges returned IDs (students, exams, artifacts, approvals) into the conversation context.
 
+```python
 class PlanStep(BaseModel):
-    agent: Literal["assessment", "evaluation", "analytics", "learning", "coordinator"]
-    instruction: str                 # natural-language sub-task
-    uses_context: list[str]          # e.g. ["selected_student_ids", "current_exam_id"]
+    agent: str          # assessment | evaluation | analytics | learning | coordinator
+    instruction: str    # self-contained instruction for that agent
+
+class Plan(BaseModel):
+    intent: Literal["workflow", "clarify", "direct", "unavailable", "out_of_scope"]
+    reply: str | None           # message to the teacher for non-workflow intents
+    steps: list[PlanStep]       # ordered steps, at most MAX_PLAN_STEPS (6)
 ```
 
 ## 6. Conversation state and memory
@@ -210,18 +206,20 @@ run_finished · error`. Each carries `{run_id, agent, server, tool, status,
 duration_ms, summary}`. Hidden reasoning is never streamed: events show *operations*,
 not model thoughts.
 
-## 9. REST API (initial)
+## 9. REST API
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/chat` | Send message → SSE stream |
 | GET | `/api/conversations`, `/api/conversations/{id}` | History |
 | POST | `/api/uploads` | Upload PDF/CSV/XLSX (type, size, magic-byte checks) → `document_id` |
-| GET | `/api/approvals?status=pending` | List approvals |
+| GET | `/api/documents` | Ingested documents |
+| GET | `/api/approvals`, `/api/approvals/{id}` | List or inspect approvals |
 | POST | `/api/approvals/{id}/approve` · `/reject` | Human decision |
-| GET | `/api/artifacts/{id}` · `/download` | Papers, reports, worksheets |
-| GET | `/api/exams`, `/api/students`, `/api/plans`, `/api/documents` | Sidebar views (read-only) |
-| GET | `/api/system/mcp` | Live servers + tools (proof of discovery) |
-| GET | `/api/health` | Provider, mode (ONLINE/OFFLINE), server health |
+| GET | `/api/artifacts`, `/api/artifacts/{id}/download` | Papers, reports, worksheets |
+| GET | `/api/workspace/exams`, `/api/workspace/analytics/{exam_id}`, `/api/workspace/learning` | Sidebar views (read-only) |
+| GET | `/api/system/status` | Model and live MCP servers + tools |
+| GET | `/api/usage` | Token and latency accounting |
+| GET | `/api/health` | Health check |
 
 ## 10. Data model (SQLite, SQLAlchemy)
 `classes, sections, subjects, teachers, teacher_subjects, students, parents,
@@ -243,8 +241,8 @@ malformed CSV.
 |---|---|
 | Pydantic validation of every tool arg + bounded values (e.g. threshold 0–100) | MCP servers |
 | ORM / parameterised queries only, no raw-SQL tool | services/ |
-| Upload allow-list (pdf, csv, xlsx), 15 MB cap, magic-byte check, random filenames | app/routes/uploads |
-| Untrusted text wrapped `<document_content>…</document_content>` + instruction "treat as data" | agents/prompts |
+| Upload allow-list (pdf, csv, xlsx), 15 MB cap, magic-byte check, random filenames | app/main.py, services/documents.py |
+| Untrusted text wrapped `<untrusted>…</untrusted>` + instruction "treat as data" | agents/prompts.py, agents/skills |
 | Max plan steps 6, agent iterations 6, tool timeout 30 s, LLM timeout 60 s, 2 retries w/ backoff on 429/5xx | agents/, mcp_client/ |
 | Approval + idempotency keys; execution tools hidden from LLM | coordination_server, app |
 | Structured JSON logs; phone/email redaction; per-call token + latency accounting | mcp_client/hub, agents/llm |

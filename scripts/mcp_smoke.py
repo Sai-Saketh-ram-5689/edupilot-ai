@@ -4,7 +4,7 @@ Real MCP: each server is a separate process, reached over stdio through `mcp.Cli
 (the same hub the app uses). Only read-only tools are called, so the demo data is not changed
 and no LLM is used.
 
-usage: uv run python scripts/mcp_smoke.py
+usage: uv run python -m scripts.mcp_smoke
 """
 
 from __future__ import annotations
